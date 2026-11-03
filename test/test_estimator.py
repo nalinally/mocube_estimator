@@ -180,6 +180,46 @@ def test_observe_in_loop_moves_sender_only():
     np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
 
 
+def sliding_estimator():
+    """ID1 が ID0 の +y 側から、ID2 の +y 側へ +x に滑っている."""
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (1, 0, 0)})
+    estimator.set_servo(1, 5, 100.0)  # b 面のサーボが ID1 を +x へ送る
+    return estimator
+
+
+def test_observe_ignores_contact_being_left_behind():
+    estimator = sliding_estimator()
+    estimator.modules[1].position = np.array([0.3 * L, L, 0.0])
+    assert estimator.observe(0, 'f', 1, 2.0)
+    np.testing.assert_allclose(position(estimator, 1), [0.3 * L, L, 0.0])
+
+
+def test_observe_snaps_forward_to_contact_being_approached():
+    estimator = sliding_estimator()
+    estimator.modules[1].position = np.array([0.95 * L, L, 0.0])
+    assert estimator.observe(2, 'f', 1, 2.0)
+    np.testing.assert_allclose(position(estimator, 1), [L, L, 0.0])
+
+
+def test_observe_while_stopped_snaps_even_past_the_contact():
+    estimator = sliding_estimator()
+    estimator.modules[1].position = np.array([1.2 * L, L, 0.0])
+    estimator.set_servo(1, 5, 0.0)
+    assert estimator.observe(2, 'f', 1, 2.0)
+    np.testing.assert_allclose(position(estimator, 1), [L, L, 0.0])
+
+
+def test_observe_in_loop_moves_the_sliding_module():
+    # ID1 は ID0 と ID2 の両方に接しているのでループになる。受信側でも動く方を直す
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, -1, 0), 2: (1, 0, 0)})
+    estimator.set_servo(0, 5, -100.0)
+    estimator.set_servo(2, 5, -100.0)
+    estimator.modules[1].position = np.array([0.85 * L, -L, 0.0])
+    assert estimator.observe(1, 'f', 2, 2.0)
+    np.testing.assert_allclose(position(estimator, 1), [L, -L, 0.0])
+    np.testing.assert_allclose(position(estimator, 2), [L, 0.0, 0.0])
+
+
 def test_parse_grid_positions():
     assert parse_grid_positions({0: [0, 0, 0], '3': [1, -2, 0]}) == {
         0: (0, 0, 0), 3: (1, -2, 0)}

@@ -3,6 +3,7 @@
 
 連続位置はサーボ指令から積算し (デッドレコニング)、赤外線で隣接を受けたらその組を
 ぴったり 1 マス隣にリセットする。赤外線を受けたときの格子座標も別に持つ。
+ただし滑っている組が離れていく向きなら、まだ届いている受信とみなしてリセットしない。
 ROS に依存しないので単体テストできる。
 
 - 位置はモジュール中心 [m]。ID0 は動かさない (固定)
@@ -132,6 +133,7 @@ class Estimator:
 
         sender を observer の face 側ぴったり 1 マス隣に置き直す。
         どちらも置かれていないなどで今は反映できないとき False (あとで再試行してよい)。
+        滑って離れていく組の受信は位置を戻さず、受け取り済みとして True を返す。
         """
         if observer_id == sender_id:
             return False
@@ -154,11 +156,17 @@ class Estimator:
 
         # observer から見た sender のずれを消す。ID0 を含まない側の塊を動かす
         delta = observer.position + normal * self.edge_length - sender.position
+        velocities = self.velocities()
+        if np.dot(delta, velocities[sender_id] - velocities[observer_id]) < 0.0:
+            return True
         sender_side, observer_side = self._split(observer_id, sender_id)
-        if sender_side is None:
-            # ループの中の組なので塊に分けられない。ID0 でない方だけ動かす
+        ring = sender_side is None
+        if ring:
+            # ループの中の組なので塊に分けられない。どちらか 1 台だけ動かす
             sender_side, observer_side = {sender_id}, {observer_id}
-        if FIXED_ID in sender_side:
+        observer_is_faster = (np.linalg.norm(velocities[observer_id])
+                              > np.linalg.norm(velocities[sender_id]))
+        if FIXED_ID in sender_side or (ring and observer_is_faster):
             moved, partner, anchor, step, delta = (
                 observer_side, observer, sender, -step, -delta)
         else:
