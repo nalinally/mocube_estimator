@@ -39,3 +39,15 @@ DRIVES = np.array([
 # 軸 (0=x, 1=y, 2=z) の正の側の面と負の側の面
 POSITIVE_FACE = (FACE_INDEX['r'], FACE_INDEX['f'], FACE_INDEX['u'])
 NEGATIVE_FACE = (FACE_INDEX['l'], FACE_INDEX['b'], FACE_INDEX['d'])
+
+
+def contacts(positions):
+    """{ID: 格子座標} で接触している組を (負の側の ID, 正の側の ID, 軸) の集合で返す."""
+    occupied = {tuple(cell): module for module, cell in positions.items()}
+    found = set()
+    for module, cell in positions.items():
+        for axis in range(3):
+            other = occupied.get(tuple(v + int(axis == i) for i, v in enumerate(cell)))
+            if other is not None:
+                found.add((module, other, axis))
+    return found
