@@ -18,23 +18,23 @@ def position(estimator, module_id):
 
 
 def test_find_contacts_orders_by_axis():
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 0, -1), 3: (2, 2, 0)})
-    assert set(estimator.find_contacts()) == {Contact(0, 1, 0), Contact(2, 0, 2)}
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 0, -1), 3: (2, 2, 0)})
+    assert set(estimator.find_contacts()) == {Contact(0, 1, 1), Contact(2, 0, 2)}
 
 
 def test_find_contacts_needs_face_overlap():
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
-    estimator.modules[1].position = np.array([L, 0.95 * L, 0.0])
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0)})
+    estimator.modules[1].position = np.array([0.95 * L, L, 0.0])
     assert estimator.find_contacts() == []
-    estimator.modules[1].position = np.array([L, 0.5 * L, 0.0])
-    assert estimator.find_contacts() == [Contact(0, 1, 0)]
+    estimator.modules[1].position = np.array([0.5 * L, L, 0.0])
+    assert estimator.find_contacts() == [Contact(0, 1, 1)]
 
 
 # 正の側のどちらのサーボを正回転させても、正の側のモジュールが正方向へ動く
 @pytest.mark.parametrize('upper_grid, lower_servo, upper_servo, lower_dir, upper_dir', [
-    ((1, 0, 0), 1, 4, (0, 1, 0), (0, 0, 1)),  # r / l
-    ((0, 1, 0), 2, 5, (0, 0, 1), (1, 0, 0)),  # f / b
-    ((0, 0, 1), 0, 3, (1, 0, 0), (0, 1, 0)),  # u / d
+    ((0, 1, 0), 1, 4, (1, 0, 0), (0, 0, 1)),  # r / l
+    ((1, 0, 0), 2, 5, (0, 0, 1), (0, 1, 0)),  # f / b
+    ((0, 0, 1), 0, 3, (0, 1, 0), (1, 0, 0)),  # u / d
 ])
 def test_positive_rotation_moves_upper_side_positive(
         upper_grid, lower_servo, upper_servo, lower_dir, upper_dir):
@@ -48,76 +48,76 @@ def test_positive_rotation_moves_upper_side_positive(
 
 
 def test_chain_moves_together():
-    # 0 - 1 - 2 と x 方向に並び、0 の r サーボで 1 を +y に動かすと 2 も一緒に動く
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (2, 0, 0)})
+    # 0 - 1 - 2 と y 方向に並び、0 の r サーボで 1 を +x に動かすと 2 も一緒に動く
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 2, 0)})
     estimator.set_servo(0, 1, 50.0)
     estimator.step(0.2)
-    np.testing.assert_allclose(position(estimator, 1), [L, 0.01, 0])
-    np.testing.assert_allclose(position(estimator, 2), [2 * L, 0.01, 0])
+    np.testing.assert_allclose(position(estimator, 1), [0.01, L, 0])
+    np.testing.assert_allclose(position(estimator, 2), [0.01, 2 * L, 0])
 
 
 def test_slide_leaves_contact_behind():
-    # 2 は 1 の上を +x へ滑り、後ろの 3 から離れる。3 に引きずられない
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (1, 0, 1), 3: (0, 0, 1)})
+    # 2 は 1 の上を +y へ滑り、後ろの 3 から離れる。3 に引きずられない
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 1, 1), 3: (0, 0, 1)})
     estimator.set_servo(1, 0, 100.0)
     estimator.step(0.1)
     # 0.001 * 100 * 0.1 = 0.01 m
-    assert position(estimator, 2) == pytest.approx((L + 0.01, 0.0, L), abs=1e-6)
+    assert position(estimator, 2) == pytest.approx((0.0, L + 0.01, L), abs=1e-6)
     assert position(estimator, 3) == pytest.approx((0.0, 0.0, L), abs=1e-6)
 
 
 def test_slide_reaches_contact_in_front():
-    # 2 は 0 の上を +x へ滑り、前の 3 に近づく。3 に止められない
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 0, 1), 3: (1, 0, 1)})
-    estimator.modules[2].position = np.array([-0.05 * L, 0.0, L])
+    # 2 は 0 の上を +y へ滑り、前の 3 に近づく。3 に止められない
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 0, 1), 3: (0, 1, 1)})
+    estimator.modules[2].position = np.array([0.0, -0.05 * L, L])
     estimator.set_servo(0, 0, 100.0)
     estimator.step(0.01)
-    assert position(estimator, 2) == pytest.approx((-0.05 * L + 0.001, 0.0, L), abs=1e-6)
-    assert position(estimator, 3) == pytest.approx((L, 0.0, L), abs=1e-6)
+    assert position(estimator, 2) == pytest.approx((0.0, -0.05 * L + 0.001, L), abs=1e-6)
+    assert position(estimator, 3) == pytest.approx((0.0, L, L), abs=1e-6)
 
 
 def test_keeps_the_most_normal_contacts():
     # 1 と 2 の間を滑らせる。2 の側は垂直な接触が 1 つ、1 の側は 2 つなので、2 が離れる
     estimator = make_estimator({
-        0: (0, 0, 0), 1: (1, 0, 0), 2: (1, 0, 1), 3: (0, 0, 1),
-        4: (0, 1, 0), 5: (1, 1, 0)})
+        0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 1, 1), 3: (0, 0, 1),
+        4: (1, 0, 0), 5: (1, 1, 0)})
     estimator.set_servo(1, 0, 100.0)
     estimator.step(0.1)
-    assert position(estimator, 1) == pytest.approx((L, 0.0, 0.0), abs=1e-6)
-    assert position(estimator, 2) == pytest.approx((L + 0.01, 0.0, L), abs=1e-6)
+    assert position(estimator, 1) == pytest.approx((0.0, L, 0.0), abs=1e-6)
+    assert position(estimator, 2) == pytest.approx((0.0, L + 0.01, L), abs=1e-6)
 
 
 def test_normal_contact_holds_when_nothing_else_decides():
-    # 1 は 0 と x 軸の接触だけでつながる。1 の上の 2 を x へ滑らせても、1 は 0 から離れない
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (1, 0, 1)})
+    # 1 は 0 と y 軸の接触だけでつながる。1 の上の 2 を y へ滑らせても、1 は 0 から離れない
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 1, 1)})
     estimator.set_servo(1, 0, 100.0)
     estimator.step(0.1)
-    assert position(estimator, 1) == pytest.approx((L, 0.0, 0.0), abs=1e-6)
-    assert position(estimator, 2) == pytest.approx((L + 0.01, 0.0, L), abs=1e-6)
+    assert position(estimator, 1) == pytest.approx((0.0, L, 0.0), abs=1e-6)
+    assert position(estimator, 2) == pytest.approx((0.0, L + 0.01, L), abs=1e-6)
 
 
 def test_ignores_undeliverable_commands():
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0)})
     estimator.update_modules([(0, False)])
     assert not estimator.set_servo(0, 1, 50.0)   # オフライン
     assert not estimator.set_servo(1, 4, 200.0)  # 範囲外
     assert not estimator.set_servo(1, 6, 50.0)   # サーボ番号外
     assert not estimator.set_servo(9, 0, 50.0)   # 知らないモジュール
     estimator.step(1.0)
-    np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
+    np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
 
 
 def test_free_and_deadband_stop():
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0)})
     estimator.set_servo(0, 1, 50.0)
     estimator.free_module(0)
     estimator.step(1.0)
-    np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
+    np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
 
     estimator.deadband = 10.0
     estimator.set_servo(0, 1, 10.0)
     estimator.step(1.0)
-    np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
+    np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
 
 
 def test_place_anchor_uses_first_online_module():
@@ -135,7 +135,7 @@ def test_place_anchor_uses_first_online_module():
     estimator.update_modules([(0, False), (1, True), (2, True)])
     assert estimator.place_anchor(2.0) is None
     assert estimator.observe(1, 'r', 2, 2.0)
-    assert estimator.modules[2].grid == (1, 0, 0)
+    assert estimator.modules[2].grid == (0, 1, 0)
 
 
 def test_place_anchor_prefers_id0():
@@ -154,18 +154,18 @@ def test_anchor_stays_fixed_until_id0_is_placed():
     estimator.set_servo(1, 1, 10.0)
     estimator.step(1.0)
     np.testing.assert_allclose(position(estimator, 1), [0, 0, 0])
-    np.testing.assert_allclose(position(estimator, 2), [L, 0.01, 0])
+    np.testing.assert_allclose(position(estimator, 2), [0.01, L, 0])
     estimator.set_servo(1, 1, None)
 
     # ID0 が 1 の l 面側につながったら、固定は ID0 に戻る (原点は動かさない)
     estimator.update_modules([(0, True)])
     assert estimator.observe(1, 'l', 0, 2.0)
     assert estimator.fixed_id == 0
-    assert estimator.modules[0].grid == (-1, 0, 0)
+    assert estimator.modules[0].grid == (0, -1, 0)
     estimator.set_servo(0, 1, 10.0)
     estimator.step(1.0)
-    np.testing.assert_allclose(position(estimator, 0), [-L, 0, 0])
-    np.testing.assert_allclose(position(estimator, 1), [0, 0.01, 0])
+    np.testing.assert_allclose(position(estimator, 0), [0, -L, 0])
+    np.testing.assert_allclose(position(estimator, 1), [0.01, 0, 0])
 
 
 def test_observe_places_unlocalized_modules():
@@ -177,81 +177,81 @@ def test_observe_places_unlocalized_modules():
     assert estimator.observe(0, 'r', 1, 5.0)
     assert estimator.observe(1, 'u', 2, 6.0)
 
-    assert estimator.modules[1].grid == (1, 0, 0)
-    assert estimator.modules[2].grid == (1, 0, 1)
+    assert estimator.modules[1].grid == (0, 1, 0)
+    assert estimator.modules[2].grid == (0, 1, 1)
     assert estimator.modules[2].grid_t == 6.0
-    np.testing.assert_allclose(position(estimator, 2), [L, 0, L])
+    np.testing.assert_allclose(position(estimator, 2), [0, L, L])
 
 
 def test_observe_places_observer_from_sender():
     estimator = make_estimator({0: (0, 0, 0)})
     estimator.update_modules([(1, True)])
     assert estimator.observe(1, 'f', 0, 5.0)  # 1 の f 面の先に 0 がいる
-    assert estimator.modules[1].grid == (0, -1, 0)
+    assert estimator.modules[1].grid == (-1, 0, 0)
 
 
 def test_observe_resets_drifted_group():
     # 0 の r 側に 1、その u 側に 2。1 と 2 は推定がずれている
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (1, 0, 1)})
-    drift = np.array([0.0, 0.3 * L, 0.0])
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 1, 1)})
+    drift = np.array([0.3 * L, 0.0, 0.0])
     for module_id in (1, 2):
         estimator.modules[module_id].position = estimator.modules[module_id].position + drift
-    estimator.modules[1].grid = (1, 5, 0)
+    estimator.modules[1].grid = (5, 1, 0)
 
     assert estimator.observe(0, 'r', 1, 7.0)
-    np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
-    np.testing.assert_allclose(position(estimator, 2), [L, 0, L])
-    assert estimator.modules[1].grid == (1, 0, 0)
-    assert estimator.modules[2].grid == (1, 0, 1)
+    np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
+    np.testing.assert_allclose(position(estimator, 2), [0, L, L])
+    assert estimator.modules[1].grid == (0, 1, 0)
+    assert estimator.modules[2].grid == (0, 1, 1)
     assert estimator.modules[2].grid_t == 7.0
     np.testing.assert_allclose(position(estimator, 0), [0, 0, 0])
 
 
 def test_observe_moves_side_without_fixed_module():
     # 1 の r 側に 0 がいるのを 1 が見た。動かすのは ID0 を含まない 1 の側
-    estimator = make_estimator({0: (0, 0, 0), 1: (-1, 0, 0)})
-    estimator.modules[1].position = np.array([-L, 0.2 * L, 0.0])
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, -1, 0)})
+    estimator.modules[1].position = np.array([0.2 * L, -L, 0.0])
 
     assert estimator.observe(1, 'r', 0, 3.0)
     np.testing.assert_allclose(position(estimator, 0), [0, 0, 0])
-    np.testing.assert_allclose(position(estimator, 1), [-L, 0, 0])
-    assert estimator.modules[1].grid == (-1, 0, 0)
+    np.testing.assert_allclose(position(estimator, 1), [0, -L, 0])
+    assert estimator.modules[1].grid == (0, -1, 0)
 
 
 def test_observe_in_loop_moves_sender_only():
-    # 2x2 の正方形 (z = 0): 0 (0,0), 1 (1,0), 2 (0,1), 3 (1,1)
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0), 3: (1, 1, 0)})
-    estimator.modules[3].position = estimator.modules[3].position + [0.05 * L, 0, 0]
+    # 2x2 の正方形 (z = 0): 0 (0,0), 1 (0,1), 2 (1,0), 3 (1,1)
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (1, 0, 0), 3: (1, 1, 0)})
+    estimator.modules[3].position = estimator.modules[3].position + [0, 0.05 * L, 0]
 
     assert estimator.observe(2, 'r', 3, 4.0)
     np.testing.assert_allclose(position(estimator, 3), [L, L, 0])
-    np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
+    np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
 
 
 def sliding_estimator():
-    """ID1 が ID0 の +y 側から、ID2 の +y 側へ +x に滑っている."""
-    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (1, 0, 0)})
-    estimator.set_servo(1, 5, 100.0)  # b 面のサーボが ID1 を +x へ送る
+    """ID1 が ID0 の +x 側から、ID2 の +x 側へ +y に滑っている."""
+    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0)})
+    estimator.set_servo(1, 5, 100.0)  # b 面のサーボが ID1 を +y へ送る
     return estimator
 
 
 def test_observe_ignores_contact_being_left_behind():
     estimator = sliding_estimator()
-    estimator.modules[1].position = np.array([0.3 * L, L, 0.0])
+    estimator.modules[1].position = np.array([L, 0.3 * L, 0.0])
     assert estimator.observe(0, 'f', 1, 2.0)
-    np.testing.assert_allclose(position(estimator, 1), [0.3 * L, L, 0.0])
+    np.testing.assert_allclose(position(estimator, 1), [L, 0.3 * L, 0.0])
 
 
 def test_observe_snaps_forward_to_contact_being_approached():
     estimator = sliding_estimator()
-    estimator.modules[1].position = np.array([0.95 * L, L, 0.0])
+    estimator.modules[1].position = np.array([L, 0.95 * L, 0.0])
     assert estimator.observe(2, 'f', 1, 2.0)
     np.testing.assert_allclose(position(estimator, 1), [L, L, 0.0])
 
 
 def test_observe_while_stopped_snaps_even_past_the_contact():
     estimator = sliding_estimator()
-    estimator.modules[1].position = np.array([1.2 * L, L, 0.0])
+    estimator.modules[1].position = np.array([L, 1.2 * L, 0.0])
     estimator.set_servo(1, 5, 0.0)
     assert estimator.observe(2, 'f', 1, 2.0)
     np.testing.assert_allclose(position(estimator, 1), [L, L, 0.0])
@@ -259,22 +259,22 @@ def test_observe_while_stopped_snaps_even_past_the_contact():
 
 def test_observe_in_loop_moves_the_sliding_module():
     # ID1 は ID0 と ID2 の両方に接しているのでループになる。受信側でも動く方を直す
-    estimator = make_estimator({0: (0, 0, 0), 1: (0, -1, 0), 2: (1, 0, 0)})
+    estimator = make_estimator({0: (0, 0, 0), 1: (-1, 0, 0), 2: (0, 1, 0)})
     estimator.set_servo(0, 5, -100.0)
     estimator.set_servo(2, 5, -100.0)
-    estimator.modules[1].position = np.array([0.85 * L, -L, 0.0])
+    estimator.modules[1].position = np.array([-L, 0.85 * L, 0.0])
     assert estimator.observe(1, 'f', 2, 2.0)
-    np.testing.assert_allclose(position(estimator, 1), [L, -L, 0.0])
-    np.testing.assert_allclose(position(estimator, 2), [L, 0.0, 0.0])
+    np.testing.assert_allclose(position(estimator, 1), [-L, L, 0.0])
+    np.testing.assert_allclose(position(estimator, 2), [0.0, L, 0.0])
 
 
 def test_parse_grid_positions():
-    assert parse_grid_positions({0: [0, 0, 0], '3': [1, -2, 0]}) == {
-        0: (0, 0, 0), 3: (1, -2, 0)}
+    assert parse_grid_positions({0: [0, 0, 0], '3': [-2, 1, 0]}) == {
+        0: (0, 0, 0), 3: (-2, 1, 0)}
     with pytest.raises(ValueError):
         parse_grid_positions({0: [0, 0]})
     with pytest.raises(ValueError):
-        parse_grid_positions({0: [0.5, 0, 0]})
+        parse_grid_positions({0: [0, 0.5, 0]})
     with pytest.raises(ValueError):
         parse_grid_positions({'a': [0, 0, 0]})
     with pytest.raises(ValueError):
