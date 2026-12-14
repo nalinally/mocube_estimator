@@ -7,14 +7,16 @@ state_estimator ノード.
 位置の手動設定:
   - 起動時: パラメータ initial_positions_file の YAML ({id: [x, y, z]} の格子座標)
   - 実行中: サービス set_grid_positions
-どちらも無ければ ID0 を原点に置き、あとは赤外線で見えた順に置いていく。
+どちらも無ければ、最初にオンラインになったモジュール (同時なら ID0、いなければ ID の小さいもの)
+を原点に置いて固定とみなし、あとは赤外線で見えた順に置いていく。
+ID0 があとから赤外線でつながったら、固定とみなすのは ID0 に戻す (原点は動かさない)。
 """
 
 import os
 import time
 
 from geometry_msgs.msg import TransformStamped
-from mocube_estimator.estimator import Estimator, FIXED_ID, parse_grid_positions
+from mocube_estimator.estimator import Estimator, parse_grid_positions
 from mocube_msgs.msg import Modules, ModuleState, ModuleStates, ServoCommand, ServoCommands
 from mocube_msgs.srv import SetGridPositions
 import rclpy
@@ -68,12 +70,11 @@ class StateEstimator(Node):
         self._estimator = Estimator(
             edge_length_mm / 1000.0, speed_gain_mm / 1000.0, deadband, contact_tolerance)
 
-        positions = {FIXED_ID: (0, 0, 0)}
         if initial_positions_file:
             path = os.path.abspath(os.path.expanduser(initial_positions_file))
             positions = load_grid_file(path)
             self.get_logger().info(f'Loaded {len(positions)} positions from {path}')
-        self._estimator.set_grid_positions(positions, time.time())
+            self._estimator.set_grid_positions(positions, time.time())
 
         # (id, 面) -> 反映済みの受信時刻。これより新しい受信だけを反映する
         self._processed = {}
@@ -96,6 +97,9 @@ class StateEstimator(Node):
 
     def _on_modules(self, msg):
         self._estimator.update_modules((m.id, m.online) for m in msg.modules)
+        anchor_id = self._estimator.place_anchor(time.time())
+        if anchor_id is not None:
+            self.get_logger().info(f'Placed ID {anchor_id} at the origin (first online module)')
         for module in msg.modules:
             for receiver in module.receivers:
                 if receiver.address in (NO_RECEPTION, UNKNOWN_SENDER):

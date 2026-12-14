@@ -120,6 +120,54 @@ def test_free_and_deadband_stop():
     np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
 
 
+def test_place_anchor_uses_first_online_module():
+    estimator = Estimator(L, 0.001)
+    estimator.update_modules([(0, False), (1, False), (2, False)])
+    assert estimator.place_anchor(1.0) is None  # まだ誰もオンラインでない
+
+    estimator.update_modules([(0, False), (1, True), (2, False)])
+    assert estimator.place_anchor(1.0) == 1
+    assert estimator.modules[1].localized
+    assert estimator.modules[1].grid == (0, 0, 0)
+    assert estimator.fixed_id == 1
+
+    # 2 台目以降は原点に置かず、赤外線で置く
+    estimator.update_modules([(0, False), (1, True), (2, True)])
+    assert estimator.place_anchor(2.0) is None
+    assert estimator.observe(1, 'r', 2, 2.0)
+    assert estimator.modules[2].grid == (1, 0, 0)
+
+
+def test_place_anchor_prefers_id0():
+    estimator = Estimator(L, 0.001)
+    estimator.update_modules([(0, True), (1, True)])
+    assert estimator.place_anchor(1.0) == 0
+
+
+def test_anchor_stays_fixed_until_id0_is_placed():
+    estimator = Estimator(L, 0.001)
+    estimator.update_modules([(1, True), (2, True)])
+    estimator.place_anchor(1.0)
+    estimator.observe(1, 'r', 2, 1.0)
+
+    # 1 の r 面を回すと、固定の 1 ではなく 2 が動く
+    estimator.set_servo(1, 1, 10.0)
+    estimator.step(1.0)
+    np.testing.assert_allclose(position(estimator, 1), [0, 0, 0])
+    np.testing.assert_allclose(position(estimator, 2), [L, 0.01, 0])
+    estimator.set_servo(1, 1, None)
+
+    # ID0 が 1 の l 面側につながったら、固定は ID0 に戻る (原点は動かさない)
+    estimator.update_modules([(0, True)])
+    assert estimator.observe(1, 'l', 0, 2.0)
+    assert estimator.fixed_id == 0
+    assert estimator.modules[0].grid == (-1, 0, 0)
+    estimator.set_servo(0, 1, 10.0)
+    estimator.step(1.0)
+    np.testing.assert_allclose(position(estimator, 0), [-L, 0, 0])
+    np.testing.assert_allclose(position(estimator, 1), [0, 0.01, 0])
+
+
 def test_observe_places_unlocalized_modules():
     estimator = make_estimator({0: (0, 0, 0)})
     estimator.update_modules([(1, True), (2, True)])

@@ -6,7 +6,8 @@
 ただし滑っている組が離れていく向きなら、まだ届いている受信とみなしてリセットしない。
 ROS に依存しないので単体テストできる。
 
-- 位置はモジュール中心 [m]。ID0 は動かさない (固定)
+- 位置はモジュール中心 [m]。固定のモジュール (fixed_id) は動かさない。
+  ID0 が置かれていれば ID0、まだなら anchor_id (最初に原点に置いたモジュール) を固定とみなす
 - 一度も置かれていない (赤外線で見えていない・手動設定もされていない) モジュールは
   localized = False で、積算にも接触判定にも参加しない
 
@@ -77,6 +78,16 @@ class Estimator:
         self.deadband = deadband
         self.contact_tolerance = contact_tolerance
         self.modules = {}
+        # ID0 が置かれていないあいだ固定とみなすモジュール (place_anchor で決める)
+        self.anchor_id = FIXED_ID
+
+    @property
+    def fixed_id(self):
+        """動かさないモジュールの ID. ID0 が置かれていれば ID0、まだなら anchor_id."""
+        fixed = self.modules.get(FIXED_ID)
+        if fixed is not None and fixed.localized:
+            return FIXED_ID
+        return self.anchor_id
 
     # ------------------------------------------------------------
     # 入力
@@ -102,6 +113,22 @@ class Estimator:
             module.grid = tuple(int(v) for v in grid)
             module.grid_t = stamp
             module.position = np.array(module.grid, dtype=float) * self.edge_length
+
+    def place_anchor(self, stamp):
+        """
+        まだ何も置かれていなければ、オンラインのモジュールを 1 台原点に置いて固定にする.
+
+        ID0 がオンラインなら ID0、いなければ ID の一番小さいもの。置いた ID を返す (置かなければ None)。
+        """
+        if any(m.localized for m in self.modules.values()):
+            return None
+        online = sorted(m.id for m in self.modules.values() if m.online)
+        if not online:
+            return None
+        anchor_id = FIXED_ID if FIXED_ID in online else online[0]
+        self.anchor_id = anchor_id
+        self.set_grid_positions({anchor_id: (0, 0, 0)}, stamp)
+        return anchor_id
 
     def set_servo(self, module_id, servo, angle):
         """
@@ -154,7 +181,7 @@ class Estimator:
             self._place(observer, sender, -step, stamp)
             return True
 
-        # observer から見た sender のずれを消す。ID0 を含まない側の塊を動かす
+        # observer から見た sender のずれを消す。固定のモジュールを含まない側の塊を動かす
         delta = observer.position + normal * self.edge_length - sender.position
         velocities = self.velocities()
         if np.dot(delta, velocities[sender_id] - velocities[observer_id]) < 0.0:
@@ -166,7 +193,7 @@ class Estimator:
             sender_side, observer_side = {sender_id}, {observer_id}
         observer_is_faster = (np.linalg.norm(velocities[observer_id])
                               > np.linalg.norm(velocities[sender_id]))
-        if FIXED_ID in sender_side or (ring and observer_is_faster):
+        if self.fixed_id in sender_side or (ring and observer_is_faster):
             moved, partner, anchor, step, delta = (
                 observer_side, observer, sender, -step, -delta)
         else:
@@ -259,12 +286,13 @@ class Estimator:
                 - self.speed(contact.upper, upper_face) * DRIVES[upper_face])
 
     def velocities(self):
-        """{id: 速度 [m/s]} を最小二乗で解く. ID0 は 0 に固定."""
+        """{id: 速度 [m/s]} を最小二乗で解く. 固定のモジュール (fixed_id) は 0."""
         ids = [m.id for m in self.modules.values() if m.localized]
         if not ids:
             return {}
         contacts = self.find_contacts()
-        free_ids = [i for i in ids if i != FIXED_ID]
+        fixed_id = self.fixed_id
+        free_ids = [i for i in ids if i != fixed_id]
         result = {i: np.zeros(3) for i in ids}
         if not contacts or not free_ids:
             return result
@@ -285,9 +313,9 @@ class Estimator:
             solution, *_ = np.linalg.lstsq(
                 incidence[in_plane], target[in_plane, axis], rcond=None)
             speeds = {i: solution[k] for i, k in column.items()}
-            speeds[FIXED_ID] = 0.0
+            speeds[fixed_id] = 0.0
             self._keep_normal_contacts(
-                speeds,
+                speeds, fixed_id,
                 [c for c in contacts if c.axis != axis],
                 [c for c in contacts if c.axis == axis])
             for module_id in free_ids:
@@ -295,11 +323,11 @@ class Estimator:
         return result
 
     @staticmethod
-    def _keep_normal_contacts(speeds, in_plane, normal):
+    def _keep_normal_contacts(speeds, fixed_id, in_plane, normal):
         """
         面内の接触でつながる塊ごとに speeds をずらし、面に垂直な接触をなるべく保つ.
 
-        ID0 の塊から順に、決まった塊と接している塊の速さを多数決で決める。
+        固定のモジュールの塊から順に、決まった塊と接している塊の速さを多数決で決める。
         """
         group = {module_id: module_id for module_id in speeds}
 
@@ -312,7 +340,7 @@ class Estimator:
             if contact.lower in group and contact.upper in group:
                 group[find(contact.lower)] = find(contact.upper)
 
-        settled = {find(FIXED_ID)}
+        settled = {find(fixed_id)}
         ordered = sorted(normal, key=lambda c: (c.lower, c.upper))
         while True:
             votes = {}
