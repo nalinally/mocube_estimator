@@ -1,8 +1,8 @@
 """
 モジュールの位置推定.
 
-連続位置はサーボ指令から積算し (デッドレコニング)、赤外線で隣接を受けたらその組を
-ぴったり 1 マス隣にリセットする。赤外線を受けたときの格子座標も別に持つ。
+連続位置はサーボ指令から積算し (デッドレコニング)、赤外線で隣接を受けたらその組の
+面に沿ったずれを消す (面に垂直に見て面が重なるようにする)。面と面の距離は寄せない。赤外線を受けたときの格子座標も別に持つ。
 ただし滑っている組が離れていく向きなら、まだ届いている受信とみなしてリセットしない。
 ROS に依存しないので単体テストできる。
 
@@ -158,7 +158,8 @@ class Estimator:
         """
         observer_id の face 面の受信器が sender_id のビーコンを受けた.
 
-        sender を observer の face 側ぴったり 1 マス隣に置き直す。
+        sender を observer の face 側 1 マス隣に、面に沿った向きだけ揃える。
+        面に垂直な向き (面と面の距離) は寄せない。法線の向きが違う別の接触の受信が揃えるため。
         どちらも置かれていないなどで今は反映できないとき False (あとで再試行してよい)。
         滑って離れていく組の受信は位置を戻さず、受け取り済みとして True を返す。
         """
@@ -181,8 +182,9 @@ class Estimator:
             self._place(observer, sender, -step, stamp)
             return True
 
-        # observer から見た sender のずれを消す。固定のモジュールを含まない側の塊を動かす
+        # observer から見た sender の、面に沿ったずれを消す。固定のモジュールを含まない側の塊を動かす
         delta = observer.position + normal * self.edge_length - sender.position
+        delta[int(np.argmax(np.abs(normal)))] = 0.0
         velocities = self.velocities()
         if np.dot(delta, velocities[sender_id] - velocities[observer_id]) < 0.0:
             return True
@@ -194,14 +196,15 @@ class Estimator:
         observer_is_faster = (np.linalg.norm(velocities[observer_id])
                               > np.linalg.norm(velocities[sender_id]))
         if self.fixed_id in sender_side or (ring and observer_is_faster):
-            moved, partner, anchor, step, delta = (
-                observer_side, observer, sender, -step, -delta)
+            moved, partner, anchor, delta = observer_side, observer, sender, -delta
         else:
             moved, partner, anchor = sender_side, sender, observer
 
         for module_id in moved:
             self.modules[module_id].position = self.modules[module_id].position + delta
-        partner.grid = tuple(int(v) for v in np.add(anchor.grid, step))
+        # 面と面の距離は寄せていないので、離れたまま受かったときは 1 マス隣と決めつけず位置から丸める
+        gap = np.rint((partner.position - anchor.position) / self.edge_length)
+        partner.grid = tuple(int(v) for v in np.add(anchor.grid, gap))
         for module_id in moved:
             module = self.modules[module_id]
             offset = np.rint((module.position - partner.position) / self.edge_length)

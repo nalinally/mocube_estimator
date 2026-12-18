@@ -221,11 +221,43 @@ def test_observe_moves_side_without_fixed_module():
 def test_observe_in_loop_moves_sender_only():
     # 2x2 の正方形 (z = 0): 0 (0,0), 1 (0,1), 2 (1,0), 3 (1,1)
     estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (1, 0, 0), 3: (1, 1, 0)})
-    estimator.modules[3].position = estimator.modules[3].position + [0, 0.05 * L, 0]
+    estimator.modules[3].position = estimator.modules[3].position + [0.05 * L, 0, 0]
 
     assert estimator.observe(2, 'r', 3, 4.0)
     np.testing.assert_allclose(position(estimator, 3), [L, L, 0])
     np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
+
+
+def test_observe_keeps_the_gap_along_the_normal():
+    # 0 の r 側の 1 が、面に沿って x に、面に垂直に y にずれている。揃えるのは x だけ
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0)})
+    estimator.modules[1].position = np.array([0.2 * L, 1.05 * L, 0.0])
+
+    assert estimator.observe(0, 'r', 1, 3.0)
+    np.testing.assert_allclose(position(estimator, 1), [0, 1.05 * L, 0])
+    assert estimator.modules[1].grid == (0, 1, 0)
+
+
+def test_observe_from_a_cell_away_keeps_the_gap():
+    # 1 マス空けて向かい合っているのに受かった。位置も格子座標も 2 マス先のまま
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 2, 0)})
+    estimator.modules[1].position = np.array([0.1 * L, 2 * L, 0.0])
+
+    assert estimator.observe(0, 'r', 1, 3.0)
+    np.testing.assert_allclose(position(estimator, 1), [0, 2 * L, 0])
+    assert estimator.modules[1].grid == (0, 2, 0)
+
+
+def test_observe_on_two_axes_aligns_both():
+    # 床に 3 (-1,0,0) と 0 (0,0,0)、その上に 2 (-1,0,1) と 1 (0,0,1)。1 の推定が 3 方向にずれている
+    # 下からの受信で 1 の x と y、横からの受信で y と z が揃う
+    estimator = make_estimator({0: (0, 0, 0), 1: (0, 0, 1), 2: (-1, 0, 1), 3: (-1, 0, 0)})
+    estimator.modules[1].position = np.array([0.1 * L, 0.05 * L, 1.05 * L])
+
+    assert estimator.observe(0, 'u', 1, 3.0)
+    np.testing.assert_allclose(position(estimator, 1), [0, 0, 1.05 * L], atol=1e-12)
+    assert estimator.observe(2, 'f', 1, 4.0)
+    np.testing.assert_allclose(position(estimator, 1), [0, 0, L], atol=1e-12)
 
 
 def sliding_estimator():
