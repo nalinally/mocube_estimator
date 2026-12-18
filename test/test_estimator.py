@@ -30,13 +30,14 @@ def test_find_contacts_needs_face_overlap():
     assert estimator.find_contacts() == [Contact(0, 1, 1)]
 
 
-# 正の側のどちらのサーボを正回転させても、正の側のモジュールが正方向へ動く
+# 負の側のモジュールの u, r, f のサーボを正回転させると正の側のモジュールが正方向へ、
+# 正の側のモジュールの d, l, b のサーボを正回転させると負方向へ動く (実機の向き)
 @pytest.mark.parametrize('upper_grid, lower_servo, upper_servo, lower_dir, upper_dir', [
-    ((0, 1, 0), 1, 4, (1, 0, 0), (0, 0, 1)),  # r / l
-    ((1, 0, 0), 2, 5, (0, 0, 1), (0, 1, 0)),  # f / b
-    ((0, 0, 1), 0, 3, (0, 1, 0), (1, 0, 0)),  # u / d
+    ((0, 1, 0), 1, 4, (1, 0, 0), (0, 0, -1)),  # r / l
+    ((1, 0, 0), 2, 5, (0, 0, 1), (0, -1, 0)),  # f / b
+    ((0, 0, 1), 0, 3, (0, 1, 0), (-1, 0, 0)),  # u / d
 ])
-def test_positive_rotation_moves_upper_side_positive(
+def test_positive_rotation_direction(
         upper_grid, lower_servo, upper_servo, lower_dir, upper_dir):
     for module_id, servo, direction in ((0, lower_servo, lower_dir), (1, upper_servo, upper_dir)):
         estimator = make_estimator({0: (0, 0, 0), 1: upper_grid})
@@ -276,7 +277,7 @@ def test_observe_on_two_axes_aligns_both():
 def sliding_estimator():
     """ID1 が ID0 の +x 側から、ID2 の +x 側へ +y に滑っている."""
     estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0)})
-    estimator.set_servo(1, 5, 100.0)  # b 面のサーボが ID1 を +y へ送る
+    estimator.set_servo(1, 5, -100.0)  # b 面のサーボの逆回転が ID1 を +y へ送る
     return estimator
 
 
@@ -305,8 +306,8 @@ def test_observe_while_stopped_snaps_even_past_the_contact():
 def test_observe_in_loop_moves_the_sliding_module():
     # ID1 は ID0 と ID2 の両方に接しているのでループになる。受信側でも動く方を直す
     estimator = make_estimator({0: (0, 0, 0), 1: (-1, 0, 0), 2: (0, 1, 0)})
-    estimator.set_servo(0, 5, -100.0)
-    estimator.set_servo(2, 5, -100.0)
+    estimator.set_servo(0, 5, 100.0)
+    estimator.set_servo(2, 5, 100.0)
     estimator.modules[1].position = np.array([-L, 0.85 * L, 0.0])
     assert estimator.observe(1, 'f', 2, 2.0)
     np.testing.assert_allclose(position(estimator, 1), [-L, L, 0.0])
