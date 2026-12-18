@@ -30,12 +30,12 @@ def test_find_contacts_needs_face_overlap():
     assert estimator.find_contacts() == [Contact(0, 1, 1)]
 
 
-# 負の側のモジュールの u, r, f のサーボを正回転させると正の側のモジュールが正方向へ、
-# 正の側のモジュールの d, l, b のサーボを正回転させると負方向へ動く (実機の向き)
+# 負の側のモジュールの u, r, f のサーボを正回転させると正の側のモジュールが負方向へ、
+# 正の側のモジュールの d, l, b のサーボを正回転させると正方向へ動く (実機の向き)
 @pytest.mark.parametrize('upper_grid, lower_servo, upper_servo, lower_dir, upper_dir', [
-    ((0, 1, 0), 1, 4, (1, 0, 0), (0, 0, -1)),  # r / l
-    ((1, 0, 0), 2, 5, (0, 0, 1), (0, -1, 0)),  # f / b
-    ((0, 0, 1), 0, 3, (0, 1, 0), (-1, 0, 0)),  # u / d
+    ((0, 1, 0), 1, 4, (-1, 0, 0), (0, 0, 1)),  # r / l
+    ((1, 0, 0), 2, 5, (0, 0, -1), (0, 1, 0)),  # f / b
+    ((0, 0, 1), 0, 3, (0, -1, 0), (1, 0, 0)),  # u / d
 ])
 def test_positive_rotation_direction(
         upper_grid, lower_servo, upper_servo, lower_dir, upper_dir):
@@ -51,7 +51,7 @@ def test_positive_rotation_direction(
 def test_chain_moves_together():
     # 0 - 1 - 2 と y 方向に並び、0 の r サーボで 1 を +x に動かすと 2 も一緒に動く
     estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 2, 0)})
-    estimator.set_servo(0, 1, 50.0)
+    estimator.set_servo(0, 1, -50.0)
     estimator.step(0.2)
     np.testing.assert_allclose(position(estimator, 1), [0.01, L, 0])
     np.testing.assert_allclose(position(estimator, 2), [0.01, 2 * L, 0])
@@ -60,7 +60,7 @@ def test_chain_moves_together():
 def test_slide_leaves_contact_behind():
     # 2 は 1 の上を +y へ滑り、後ろの 3 から離れる。3 に引きずられない
     estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 1, 1), 3: (0, 0, 1)})
-    estimator.set_servo(1, 0, 100.0)
+    estimator.set_servo(1, 0, -100.0)
     estimator.step(0.1)
     # 0.001 * 100 * 0.1 = 0.01 m
     assert position(estimator, 2) == pytest.approx((0.0, L + 0.01, L), abs=1e-6)
@@ -71,7 +71,7 @@ def test_slide_reaches_contact_in_front():
     # 2 は 0 の上を +y へ滑り、前の 3 に近づく。3 に止められない
     estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 0, 1), 3: (0, 1, 1)})
     estimator.modules[2].position = np.array([0.0, -0.05 * L, L])
-    estimator.set_servo(0, 0, 100.0)
+    estimator.set_servo(0, 0, -100.0)
     estimator.step(0.01)
     assert position(estimator, 2) == pytest.approx((0.0, -0.05 * L + 0.001, L), abs=1e-6)
     assert position(estimator, 3) == pytest.approx((0.0, L, L), abs=1e-6)
@@ -82,7 +82,7 @@ def test_keeps_the_most_normal_contacts():
     estimator = make_estimator({
         0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 1, 1), 3: (0, 0, 1),
         4: (1, 0, 0), 5: (1, 1, 0)})
-    estimator.set_servo(1, 0, 100.0)
+    estimator.set_servo(1, 0, -100.0)
     estimator.step(0.1)
     assert position(estimator, 1) == pytest.approx((0.0, L, 0.0), abs=1e-6)
     assert position(estimator, 2) == pytest.approx((0.0, L + 0.01, L), abs=1e-6)
@@ -91,7 +91,7 @@ def test_keeps_the_most_normal_contacts():
 def test_normal_contact_holds_when_nothing_else_decides():
     # 1 は 0 と y 軸の接触だけでつながる。1 の上の 2 を y へ滑らせても、1 は 0 から離れない
     estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0), 2: (0, 1, 1)})
-    estimator.set_servo(1, 0, 100.0)
+    estimator.set_servo(1, 0, -100.0)
     estimator.step(0.1)
     assert position(estimator, 1) == pytest.approx((0.0, L, 0.0), abs=1e-6)
     assert position(estimator, 2) == pytest.approx((0.0, L + 0.01, L), abs=1e-6)
@@ -110,13 +110,13 @@ def test_ignores_undeliverable_commands():
 
 def test_free_and_deadband_stop():
     estimator = make_estimator({0: (0, 0, 0), 1: (0, 1, 0)})
-    estimator.set_servo(0, 1, 50.0)
+    estimator.set_servo(0, 1, -50.0)
     estimator.free_module(0)
     estimator.step(1.0)
     np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
 
     estimator.deadband = 10.0
-    estimator.set_servo(0, 1, 10.0)
+    estimator.set_servo(0, 1, -10.0)
     estimator.step(1.0)
     np.testing.assert_allclose(position(estimator, 1), [0, L, 0])
 
@@ -152,7 +152,7 @@ def test_origin_moves_to_id1_when_it_is_placed():
     estimator.observe(2, 'r', 3, 1.0)
 
     # 2 の r 面を回すと、固定の 2 ではなく 3 が動く
-    estimator.set_servo(2, 1, 10.0)
+    estimator.set_servo(2, 1, -10.0)
     estimator.step(1.0)
     np.testing.assert_allclose(position(estimator, 2), [0, 0, 0])
     np.testing.assert_allclose(position(estimator, 3), [0.01, L, 0])
@@ -169,7 +169,7 @@ def test_origin_moves_to_id1_when_it_is_placed():
     np.testing.assert_allclose(position(estimator, 2), [0, L, 0])
     np.testing.assert_allclose(position(estimator, 3), [0.01, 2 * L, 0])
 
-    estimator.set_servo(1, 1, 10.0)
+    estimator.set_servo(1, 1, -10.0)
     estimator.step(1.0)
     np.testing.assert_allclose(position(estimator, 1), [0, 0, 0])
     np.testing.assert_allclose(position(estimator, 2), [0.01, L, 0])
@@ -277,7 +277,7 @@ def test_observe_on_two_axes_aligns_both():
 def sliding_estimator():
     """ID1 が ID0 の +x 側から、ID2 の +x 側へ +y に滑っている."""
     estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0)})
-    estimator.set_servo(1, 5, -100.0)  # b 面のサーボの逆回転が ID1 を +y へ送る
+    estimator.set_servo(1, 5, 100.0)  # b 面のサーボの正回転が ID1 を +y へ送る
     return estimator
 
 
@@ -306,8 +306,8 @@ def test_observe_while_stopped_snaps_even_past_the_contact():
 def test_observe_in_loop_moves_the_sliding_module():
     # ID1 は ID0 と ID2 の両方に接しているのでループになる。受信側でも動く方を直す
     estimator = make_estimator({0: (0, 0, 0), 1: (-1, 0, 0), 2: (0, 1, 0)})
-    estimator.set_servo(0, 5, 100.0)
-    estimator.set_servo(2, 5, 100.0)
+    estimator.set_servo(0, 5, -100.0)
+    estimator.set_servo(2, 5, -100.0)
     estimator.modules[1].position = np.array([-L, 0.85 * L, 0.0])
     assert estimator.observe(1, 'f', 2, 2.0)
     np.testing.assert_allclose(position(estimator, 1), [-L, L, 0.0])
