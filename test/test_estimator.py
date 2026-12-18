@@ -5,9 +5,9 @@ import pytest
 L = 0.1
 
 
-def make_estimator(positions, speed_gain=0.001):
-    """与えた格子座標に置き、全台オンラインにする."""
-    estimator = Estimator(L, speed_gain)
+def make_estimator(positions, speed_gain=0.001, origin_id=0):
+    """与えた格子座標に置き、全台オンラインにする. ここでのテストは ID0 を固定にして書いている."""
+    estimator = Estimator(L, speed_gain, origin_id=origin_id)
     estimator.update_modules((i, True) for i in positions)
     estimator.set_grid_positions(positions, 1.0)
     return estimator
@@ -122,50 +122,63 @@ def test_free_and_deadband_stop():
 
 def test_place_anchor_uses_first_online_module():
     estimator = Estimator(L, 0.001)
-    estimator.update_modules([(0, False), (1, False), (2, False)])
+    estimator.update_modules([(1, False), (2, False), (3, False)])
     assert estimator.place_anchor(1.0) is None  # まだ誰もオンラインでない
 
-    estimator.update_modules([(0, False), (1, True), (2, False)])
-    assert estimator.place_anchor(1.0) == 1
-    assert estimator.modules[1].localized
-    assert estimator.modules[1].grid == (0, 0, 0)
-    assert estimator.fixed_id == 1
+    estimator.update_modules([(1, False), (2, True), (3, False)])
+    assert estimator.place_anchor(1.0) == 2
+    assert estimator.modules[2].localized
+    assert estimator.modules[2].grid == (0, 0, 0)
+    assert estimator.fixed_id == 2
 
     # 2 台目以降は原点に置かず、赤外線で置く
-    estimator.update_modules([(0, False), (1, True), (2, True)])
+    estimator.update_modules([(1, False), (2, True), (3, True)])
     assert estimator.place_anchor(2.0) is None
-    assert estimator.observe(1, 'r', 2, 2.0)
-    assert estimator.modules[2].grid == (0, 1, 0)
+    assert estimator.observe(2, 'r', 3, 2.0)
+    assert estimator.modules[3].grid == (0, 1, 0)
 
 
-def test_place_anchor_prefers_id0():
+def test_place_anchor_prefers_id1():
     estimator = Estimator(L, 0.001)
-    estimator.update_modules([(0, True), (1, True)])
-    assert estimator.place_anchor(1.0) == 0
+    estimator.update_modules([(0, True), (1, True), (2, True)])
+    assert estimator.place_anchor(1.0) == 1
 
 
-def test_anchor_stays_fixed_until_id0_is_placed():
+def test_origin_moves_to_id1_when_it_is_placed():
     estimator = Estimator(L, 0.001)
-    estimator.update_modules([(1, True), (2, True)])
+    estimator.update_modules([(2, True), (3, True)])
     estimator.place_anchor(1.0)
-    estimator.observe(1, 'r', 2, 1.0)
+    estimator.observe(2, 'r', 3, 1.0)
 
-    # 1 の r 面を回すと、固定の 1 ではなく 2 が動く
+    # 2 の r 面を回すと、固定の 2 ではなく 3 が動く
+    estimator.set_servo(2, 1, 10.0)
+    estimator.step(1.0)
+    np.testing.assert_allclose(position(estimator, 2), [0, 0, 0])
+    np.testing.assert_allclose(position(estimator, 3), [0.01, L, 0])
+    estimator.set_servo(2, 1, None)
+
+    # ID1 が 2 の l 面側につながったら、ID1 が原点に来るよう全員を平行移動し、固定も ID1 にする
+    estimator.update_modules([(1, True)])
+    assert estimator.observe(2, 'l', 1, 2.0)
+    assert estimator.fixed_id == 1
+    assert estimator.modules[1].grid == (0, 0, 0)
+    assert estimator.modules[2].grid == (0, 1, 0)
+    assert estimator.modules[3].grid == (0, 2, 0)
+    np.testing.assert_allclose(position(estimator, 1), [0, 0, 0])
+    np.testing.assert_allclose(position(estimator, 2), [0, L, 0])
+    np.testing.assert_allclose(position(estimator, 3), [0.01, 2 * L, 0])
+
     estimator.set_servo(1, 1, 10.0)
     estimator.step(1.0)
     np.testing.assert_allclose(position(estimator, 1), [0, 0, 0])
     np.testing.assert_allclose(position(estimator, 2), [0.01, L, 0])
-    estimator.set_servo(1, 1, None)
 
-    # ID0 が 1 の l 面側につながったら、固定は ID0 に戻る (原点は動かさない)
-    estimator.update_modules([(0, True)])
-    assert estimator.observe(1, 'l', 0, 2.0)
-    assert estimator.fixed_id == 0
-    assert estimator.modules[0].grid == (0, -1, 0)
-    estimator.set_servo(0, 1, 10.0)
-    estimator.step(1.0)
-    np.testing.assert_allclose(position(estimator, 0), [0, -L, 0])
-    np.testing.assert_allclose(position(estimator, 1), [0.01, 0, 0])
+
+def test_initial_positions_keep_their_origin():
+    # 初期配置で置いた座標は動かさない。固定は ID1
+    estimator = make_estimator({1: (2, 0, 0), 2: (3, 0, 0)}, origin_id=1)
+    assert estimator.fixed_id == 1
+    np.testing.assert_allclose(position(estimator, 1), [2 * L, 0, 0])
 
 
 def test_observe_places_unlocalized_modules():

@@ -7,14 +7,15 @@
 ROS に依存しないので単体テストできる。
 
 - 位置はモジュール中心 [m]。固定のモジュール (fixed_id) は動かさない。
-  ID0 が置かれていれば ID0、まだなら anchor_id (最初に原点に置いたモジュール) を固定とみなす
+  ID1 (origin_id) が置かれていれば ID1、まだなら anchor_id (最初に原点に置いたモジュール) を固定とみなす。
+  ID1 があとから赤外線で置かれたら、原点を ID1 に移す (全員の位置と格子座標を平行移動する)
 - 一度も置かれていない (赤外線で見えていない・手動設定もされていない) モジュールは
   localized = False で、積算にも接触判定にも参加しない
 
 積算のしかた:
   推定位置から接触している組を探し、組ごとに「正の側 - 負の側」の相対速度を
   両側のサーボ指令から決める (面内で駆動していない向きは 0 = くっついたまま)。
-  これを全モジュールの速度についての連立方程式にして、ID0 の速度を 0 に固定して最小二乗で解く。
+  これを全モジュールの速度についての連立方程式にして、固定のモジュールの速度を 0 にして最小二乗で解く。
   ループ状につながっていても、複数のサーボを同時に回しても同じ式で扱える。
   面に垂直な向きは拘束されないので、軸ごとに、その軸に垂直な接触の式だけで解く。
   その式で互いの動きが決まらない塊どうしは、面に垂直な接触を最も多く保つ速さにする
@@ -35,7 +36,7 @@ import numpy as np
 SERVO_COUNT = 6
 SERVO_MAX_DEG = 135.0  # mocube_bridge と同じ。これを超える指令はブリッジが捨てる
 
-FIXED_ID = 0
+FIXED_ID = 1  # 原点に置いて固定するモジュール (実機と計画の ID は 1 始まり)
 
 
 @dataclass
@@ -63,7 +64,8 @@ class Contact:
 
 class Estimator:
 
-    def __init__(self, edge_length, speed_gain, deadband=0.0, contact_tolerance=0.1):
+    def __init__(self, edge_length, speed_gain, deadband=0.0, contact_tolerance=0.1,
+                 origin_id=FIXED_ID):
         """
         パラメータ.
 
@@ -72,21 +74,23 @@ class Estimator:
         deadband: この大きさ [deg] 以下の指令は止まっているとみなす
         contact_tolerance: 接触判定の許容 (一辺に対する割合)。
           面どうしの距離のずれがこれ以下で、面内の重なりがこれ以上なら接触とみなす
+        origin_id: 原点に置いて固定するモジュールの ID
         """
         self.edge_length = edge_length
         self.speed_gain = speed_gain
         self.deadband = deadband
         self.contact_tolerance = contact_tolerance
         self.modules = {}
-        # ID0 が置かれていないあいだ固定とみなすモジュール (place_anchor で決める)
-        self.anchor_id = FIXED_ID
+        self.origin_id = origin_id
+        # origin_id が置かれていないあいだ固定とみなすモジュール (place_anchor で決める)
+        self.anchor_id = origin_id
 
     @property
     def fixed_id(self):
-        """動かさないモジュールの ID. ID0 が置かれていれば ID0、まだなら anchor_id."""
-        fixed = self.modules.get(FIXED_ID)
+        """動かさないモジュールの ID. origin_id が置かれていれば origin_id、まだなら anchor_id."""
+        fixed = self.modules.get(self.origin_id)
         if fixed is not None and fixed.localized:
-            return FIXED_ID
+            return self.origin_id
         return self.anchor_id
 
     # ------------------------------------------------------------
@@ -118,14 +122,14 @@ class Estimator:
         """
         まだ何も置かれていなければ、オンラインのモジュールを 1 台原点に置いて固定にする.
 
-        ID0 がオンラインなら ID0、いなければ ID の一番小さいもの。置いた ID を返す (置かなければ None)。
+        origin_id がオンラインなら origin_id、いなければ ID の一番小さいもの。置いた ID を返す (置かなければ None)。
         """
         if any(m.localized for m in self.modules.values()):
             return None
         online = sorted(m.id for m in self.modules.values() if m.online)
         if not online:
             return None
-        anchor_id = FIXED_ID if FIXED_ID in online else online[0]
+        anchor_id = self.origin_id if self.origin_id in online else online[0]
         self.anchor_id = anchor_id
         self.set_grid_positions({anchor_id: (0, 0, 0)}, stamp)
         return anchor_id
@@ -218,6 +222,17 @@ class Estimator:
         module.position = anchor.position + step * self.edge_length
         module.grid = tuple(int(v) for v in np.add(anchor.grid, step))
         module.grid_t = stamp
+        if module.id == self.origin_id and self.anchor_id != self.origin_id:
+            self._move_origin_to(module)
+
+    def _move_origin_to(self, origin):
+        """置かれている全員の位置と格子座標を、origin が原点に来るよう平行移動する."""
+        position, grid = origin.position.copy(), origin.grid
+        for module in self.modules.values():
+            if module.localized:
+                module.position = module.position - position
+                module.grid = tuple(int(v) for v in np.subtract(module.grid, grid))
+        self.anchor_id = origin.id
 
     def _split(self, a, b):
         """
