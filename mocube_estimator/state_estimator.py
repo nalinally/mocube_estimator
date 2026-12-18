@@ -59,7 +59,7 @@ class StateEstimator(Node):
 
         edge_length_mm = self.declare_parameter('edge_length_mm', 113.1).value
         # 回転指令 1 deg あたりの相対移動速度 [mm/s]。未測定の仮の値
-        speed_gain_mm = self.declare_parameter('speed_gain_mm', 0.2).value
+        speed_gain_mm = self.declare_parameter('speed_gain_mm', 2.5705).value
         deadband = self.declare_parameter('deadband_deg', 0.0).value
         contact_tolerance = self.declare_parameter('contact_tolerance', 0.1).value
         update_period = self.declare_parameter('update_period', 0.02).value
