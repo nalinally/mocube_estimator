@@ -7,8 +7,9 @@
 ROS に依存しないので単体テストできる。
 
 - 位置はモジュール中心 [m]。固定のモジュール (fixed_id) は動かさない。
-  ID1 (origin_id) が置かれていれば ID1、まだなら anchor_id (最初に原点に置いたモジュール) を固定とみなす。
-  ID1 があとから赤外線で置かれたら、原点を ID1 に移す (全員の位置と格子座標を平行移動する)
+  origin_id (state_estimator のパラメータ、既定は DEFAULT_ORIGIN_ID) が置かれていれば origin_id、
+  まだなら anchor_id (最初に原点に置いたモジュール) を固定とみなす。
+  origin_id があとから赤外線で置かれたら、原点を origin_id に移す (全員の位置と格子座標を平行移動する)
 - 一度も置かれていない (赤外線で見えていない・手動設定もされていない) モジュールは
   localized = False で、積算にも接触判定にも参加しない
 
@@ -36,7 +37,8 @@ import numpy as np
 SERVO_COUNT = 6
 SERVO_MAX_DEG = 135.0  # mocube_bridge と同じ。これを超える指令はブリッジが捨てる
 
-FIXED_ID = 1  # 原点に置いて固定するモジュール (実機と計画の ID は 1 始まり)
+# 原点に置いて固定するモジュールの既定の ID. 実行時は state_estimator などのパラメータ origin_id で変えられる
+DEFAULT_ORIGIN_ID = 3
 
 
 @dataclass
@@ -65,7 +67,7 @@ class Contact:
 class Estimator:
 
     def __init__(self, edge_length, speed_gain, deadband=0.0, contact_tolerance=0.1,
-                 origin_id=FIXED_ID):
+                 origin_id=DEFAULT_ORIGIN_ID):
         """
         パラメータ.
 

@@ -122,7 +122,7 @@ def test_free_and_deadband_stop():
 
 
 def test_place_anchor_uses_first_online_module():
-    estimator = Estimator(L, 0.001)
+    estimator = Estimator(L, 0.001, origin_id=1)
     estimator.update_modules([(1, False), (2, False), (3, False)])
     assert estimator.place_anchor(1.0) is None  # まだ誰もオンラインでない
 
@@ -140,13 +140,13 @@ def test_place_anchor_uses_first_online_module():
 
 
 def test_place_anchor_prefers_id1():
-    estimator = Estimator(L, 0.001)
+    estimator = Estimator(L, 0.001, origin_id=1)
     estimator.update_modules([(0, True), (1, True), (2, True)])
     assert estimator.place_anchor(1.0) == 1
 
 
 def test_origin_moves_to_id1_when_it_is_placed():
-    estimator = Estimator(L, 0.001)
+    estimator = Estimator(L, 0.001, origin_id=1)
     estimator.update_modules([(2, True), (3, True)])
     estimator.place_anchor(1.0)
     estimator.observe(2, 'r', 3, 1.0)
@@ -173,6 +173,12 @@ def test_origin_moves_to_id1_when_it_is_placed():
     estimator.step(1.0)
     np.testing.assert_allclose(position(estimator, 1), [0, 0, 0])
     np.testing.assert_allclose(position(estimator, 2), [0.01, L, 0])
+
+
+def test_default_origin_is_id3():
+    estimator = Estimator(L, 0.001)
+    estimator.update_modules([(1, True), (2, True), (3, True)])
+    assert estimator.place_anchor(1.0) == 3
 
 
 def test_initial_positions_keep_their_origin():

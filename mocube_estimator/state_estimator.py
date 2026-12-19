@@ -7,16 +7,16 @@ state_estimator ノード.
 位置の手動設定:
   - 起動時: パラメータ initial_positions_file の YAML ({id: [x, y, z]} の格子座標)
   - 実行中: サービス set_grid_positions
-どちらも無ければ、最初にオンラインになったモジュール (同時なら ID1、いなければ ID の小さいもの)
+どちらも無ければ、最初にオンラインになったモジュール (同時なら origin_id、いなければ ID の小さいもの)
 を原点に置いて固定とみなし、あとは赤外線で見えた順に置いていく。
-ID1 があとから赤外線でつながったら、原点と固定を ID1 に移す (全員を平行移動する)。
+origin_id (パラメータ、既定は 3) があとから赤外線でつながったら、原点と固定を origin_id に移す (全員を平行移動する)。
 """
 
 import os
 import time
 
 from geometry_msgs.msg import TransformStamped
-from mocube_estimator.estimator import Estimator, parse_grid_positions
+from mocube_estimator.estimator import DEFAULT_ORIGIN_ID, Estimator, parse_grid_positions
 from mocube_msgs.msg import Modules, ModuleState, ModuleStates, ServoCommand, ServoCommands
 from mocube_msgs.srv import SetGridPositions
 import rclpy
@@ -64,11 +64,15 @@ class StateEstimator(Node):
         contact_tolerance = self.declare_parameter('contact_tolerance', 0.1).value
         update_period = self.declare_parameter('update_period', 0.02).value
         initial_positions_file = self.declare_parameter('initial_positions_file', '').value
+        # 原点に置いて固定するモジュールの ID
+        origin_id = self.declare_parameter('origin_id', DEFAULT_ORIGIN_ID).value
         self._world_frame = self.declare_parameter('world_frame', 'world').value
         self._frame_prefix = self.declare_parameter('frame_prefix', 'mocube_').value
 
         self._estimator = Estimator(
-            edge_length_mm / 1000.0, speed_gain_mm / 1000.0, deadband, contact_tolerance)
+            edge_length_mm / 1000.0, speed_gain_mm / 1000.0, deadband, contact_tolerance,
+            origin_id=origin_id)
+        self.get_logger().info(f'Origin module: ID {origin_id}')
 
         if initial_positions_file:
             path = os.path.abspath(os.path.expanduser(initial_positions_file))
