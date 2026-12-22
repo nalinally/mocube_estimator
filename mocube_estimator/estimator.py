@@ -21,6 +21,7 @@ ROS に依存しないので単体テストできる。
   面に垂直な向きは拘束されないので、軸ごとに、その軸に垂直な接触の式だけで解く。
   その式で互いの動きが決まらない塊どうしは、面に垂直な接触を最も多く保つ速さにする
   (磁石をなるべく剥がさない。同数なら ID の小さい組を保つ)。
+  ただし、まだ触れておらず近づいている組 (正面から突き当たる途中) は保たず、触れるまで近づける。
 """
 
 from dataclasses import dataclass, field
@@ -37,6 +38,8 @@ import numpy as np
 SERVO_COUNT = 6
 SERVO_MAX_DEG = 135.0  # mocube_bridge と同じ。これを超える指令はブリッジが捨てる
 
+# 面に垂直な接触を「まだ触れていない」とみなすすき間 (一辺に対する割合)。これより広くて近づいている組は保たない
+APPROACH_GAP = 1e-6
 # 原点に置いて固定するモジュールの既定の ID. 実行時は state_estimator などのパラメータ origin_id で変えられる
 DEFAULT_ORIGIN_ID = 3
 
@@ -205,6 +208,9 @@ class Estimator:
             moved, partner, anchor, delta = observer_side, observer, sender, -delta
         else:
             moved, partner, anchor = sender_side, sender, observer
+        if ring:
+            # 動かす 1 台にだけつながってぶら下がっている塊も一緒に動かす (置いていくとずれが残る)
+            moved = moved | self._hanging(partner.id, anchor.id)
 
         for module_id in moved:
             self.modules[module_id].position = self.modules[module_id].position + delta
@@ -235,6 +241,29 @@ class Estimator:
                 module.position = module.position - position
                 module.grid = tuple(int(v) for v in np.subtract(module.grid, grid))
         self.anchor_id = origin.id
+
+    def _hanging(self, module_id, other_id):
+        """
+        module_id を除くと、固定のモジュールと other_id のどちらともつながらなくなる塊 (ID の集合).
+
+        module_id を通してしか残りとつながっていない、ぶら下がっている部分。
+        """
+        adjacency = {}
+        for contact in self.find_contacts():
+            if module_id in (contact.lower, contact.upper):
+                continue
+            adjacency.setdefault(contact.lower, set()).add(contact.upper)
+            adjacency.setdefault(contact.upper, set()).add(contact.lower)
+        reached = set()
+        stack = [i for i in (self.fixed_id, other_id) if i != module_id]
+        reached.update(stack)
+        while stack:
+            for neighbor in adjacency.get(stack.pop(), ()):
+                if neighbor not in reached:
+                    reached.add(neighbor)
+                    stack.append(neighbor)
+        localized = {m.id for m in self.modules.values() if m.localized}
+        return localized - reached - {module_id}
 
     def _split(self, a, b):
         """
@@ -334,13 +363,30 @@ class Estimator:
                 incidence[in_plane], target[in_plane, axis], rcond=None)
             speeds = {i: solution[k] for i, k in column.items()}
             speeds[fixed_id] = 0.0
-            self._keep_normal_contacts(
-                speeds, fixed_id,
-                [c for c in contacts if c.axis != axis],
-                [c for c in contacts if c.axis == axis])
+            in_plane = [c for c in contacts if c.axis != axis]
+            normal = [c for c in contacts if c.axis == axis]
+            # まず触れている組だけを保って速さを決め、その速さで、離れている組が近づくかを見る。
+            # 近づく組 (正面から突き当たる途中) は保たず、触れるまで近づける。それ以外は今までどおり保つ
+            touching = [c for c in normal if not self._apart(c)]
+            trial = dict(speeds)
+            self._keep_normal_contacts(trial, fixed_id, in_plane, touching)
+            kept = [c for c in normal if not (self._apart(c) and self._closing(c, trial))]
+            self._keep_normal_contacts(speeds, fixed_id, in_plane, kept)
             for module_id in free_ids:
                 result[module_id][axis] = speeds[module_id]
         return result
+
+    def _apart(self, contact):
+        """面に垂直な向きで、すき間が APPROACH_GAP より広い (まだ触れていない) 組か."""
+        lower = self.modules[contact.lower]
+        upper = self.modules[contact.upper]
+        gap = (upper.position[contact.axis] - lower.position[contact.axis]) - self.edge_length
+        return gap > APPROACH_GAP * self.edge_length
+
+    @staticmethod
+    def _closing(contact, speeds):
+        """Speeds の速さで、その組が近づいているか."""
+        return speeds.get(contact.upper, 0.0) - speeds.get(contact.lower, 0.0) < -1e-12
 
     @staticmethod
     def _keep_normal_contacts(speeds, fixed_id, in_plane, normal):
@@ -348,6 +394,7 @@ class Estimator:
         面内の接触でつながる塊ごとに speeds をずらし、面に垂直な接触をなるべく保つ.
 
         固定のモジュールの塊から順に、決まった塊と接している塊の速さを多数決で決める。
+        ただし、触れている面どうしがめり込む向きに動くずらし方は避ける (離れるほうを選ぶ)。
         """
         group = {module_id: module_id for module_id in speeds}
 
@@ -378,7 +425,20 @@ class Estimator:
             if not votes:
                 return
             moving = next(iter(votes))
-            shift = max(votes[moving], key=votes[moving].get)
+
+            def presses(shift):
+                # このずらし方で、決まった塊と触れている面がめり込む向き (近づく向き) に動く数
+                count = 0
+                for contact in ordered:
+                    lower, upper = find(contact.lower), find(contact.upper)
+                    if {lower, upper} & {moving} and (lower in settled or upper in settled):
+                        upper_speed = speeds[contact.upper] + (shift if upper == moving else 0.0)
+                        lower_speed = speeds[contact.lower] + (shift if lower == moving else 0.0)
+                        count += upper_speed - lower_speed < -1e-12
+                return count
+
+            # 面はめり込めないので、めり込む数の少ないずらし方を選び、その中で票の多いものにする
+            shift = min(votes[moving], key=lambda k: (presses(k), -votes[moving][k]))
             for module_id in speeds:
                 if find(module_id) == moving:
                     speeds[module_id] += shift
