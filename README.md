@@ -4,6 +4,38 @@ mocube のモジュールの位置を推定する ROS 2 パッケージです。
 `mocube_bridge` が出す `/modules` (赤外線の受信状態) と、`/servo_commands` (サーボへの回転指令) を購読し、
 各モジュールの位置を `/module_states` と TF に流します。可視化はこのパッケージではやりません (RViz などで TF を見る)。
 
+## IMU と傾き
+
+`mocube_bridge` が出す `/mocube_<id>/imu/data_raw` (IMU の軸のまま) を、取り付けの傾きで直してモジュールの軸にし、
+姿勢を足して `/mocube_<id>/imu/data` (`sensor_msgs/Imu`) に流します。TF `world -> mocube_<id>` の回転にも入れます。
+
+- 入るのは **傾きだけ** です。鉛直まわりの向きは加速度と角速度では決まらないので、0 (格子の向き) とします
+- 位置の推定には傾きを使いません (格子の上を平行移動するとみなしたまま)
+- 初期化していないモジュールと、IMU が 1 秒届かないモジュールは、TF の回転は 0 のままです
+- 傾きは、角速度の積算を時定数 0.5 秒で加速度に寄せて求めます (`imu.py`)
+
+### 初期化 (`calibrate_imu`)
+
+基板への取り付けで IMU が傾いているので、モジュールごとに決めます。直前の約 2 秒の平均を使うので、**置いて 2 秒以上静止させてから** 呼びます。
+
+1. 水平な所に置いて `LEVEL` (mode 0)。今の傾きを 0 とし、角速度のずれも測ります。`ids` が空なら、IMU の届いている全モジュールです
+
+   ```bash
+   ros2 service call /calibrate_imu mocube_msgs/srv/CalibrateImu "{mode: 0}"
+   ```
+
+2. f 面 (+x) が下がるように 10〜80 度傾けて `FRONT_DOWN` (mode 1)。重力だけでは IMU のどちらが f 面か分からないので、
+   **これをしないと、傾きの大きさは合っても、傾く向き (x 軸まわりか y 軸まわりか) が合いません**。取り付けの向きを変えない限り 1 回で済みます
+
+   ```bash
+   ros2 service call /calibrate_imu mocube_msgs/srv/CalibrateImu "{mode: 1, ids: [1]}"
+   ```
+
+   f 面を下にできないときは、代わりに b 面 (-x) を下に傾けて `BACK_DOWN` (mode 2) を呼びます。結果は同じです。
+
+`LEVEL` をやり直しても、2 で決めた向きは残ります。動いているとき、値が足りないときは失敗し、前の値のままです。
+結果は WS の `config/imu_calibration.json` に MAC ごとに残り、次の起動で読みます (パラメータ `imu_calibration_file` で変えられます)。
+
 ## 座標と面
 
 全モジュールが同じ向きで並ぶので、軸は全体で共通です。

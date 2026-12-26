@@ -9,25 +9,38 @@ state_estimator ノード.
   - 実行中: サービス set_grid_positions
 どちらも無ければ、最初にオンラインになったモジュール (同時なら origin_id、いなければ ID の小さいもの)
 を原点に置いて固定とみなし、あとは赤外線で見えた順に置いていく。
+IMU: /mocube_<id>/imu/data_raw (IMU の軸のまま) を取り付けの傾きで直し、姿勢を足して
+/mocube_<id>/imu/data に流す。TF の回転にも入れる (傾きだけ。鉛直まわりの向きは分からないので 0)。
+取り付けの傾きは、水平に置いてサービス calibrate_imu を呼んで決める (中身は imu.py)。
+まだ決めていないモジュールと、IMU が途絶えたモジュールの TF の回転は 0 のまま。
+
 origin_id (パラメータ、既定は 3) があとから赤外線でつながったら、原点と固定を origin_id に移す (全員を平行移動する)。
 """
 
+from functools import partial
 import os
 import time
 
+from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from mocube_estimator.estimator import DEFAULT_ORIGIN_ID, Estimator, parse_grid_positions
+from mocube_estimator.imu import (
+    CalibrationError, load_calibrations, ModuleImu, save_calibrations, workspace_calibration_file)
 from mocube_msgs.msg import Modules, ModuleState, ModuleStates, ServoCommand, ServoCommands
-from mocube_msgs.srv import SetGridPositions
+from mocube_msgs.srv import CalibrateImu, SetGridPositions
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from sensor_msgs.msg import Imu
 from tf2_ros import TransformBroadcaster
 import yaml
 
 # IrReceiver.address のうち、隣のモジュールの ID ではないもの
 NO_RECEPTION = -1
 UNKNOWN_SENDER = 255
+
+# IMU がこの秒数届かなければ、TF の回転を 0 に戻す
+IMU_TIMEOUT = 1.0
 
 
 def load_grid_file(path):
@@ -49,6 +62,23 @@ def to_module_states_msg(modules, stamp):
         state.grid_x, state.grid_y, state.grid_z = module.grid
         state.grid_t = float(module.grid_t)
         msg.modules.append(state)
+    return msg
+
+
+def to_imu_msg(imu, header, frame_id):
+    """校正済みの ModuleImu の最新の値を、モジュールの軸の Imu メッセージにする."""
+    msg = Imu()
+    msg.header.stamp = header.stamp
+    msg.header.frame_id = frame_id
+    (msg.orientation.x, msg.orientation.y,
+     msg.orientation.z, msg.orientation.w) = (float(v) for v in imu.orientation())
+    # 鉛直まわりは測れないので、分散を大きく (π^2) しておく
+    msg.orientation_covariance[0] = msg.orientation_covariance[4] = 1e-3
+    msg.orientation_covariance[8] = 9.87
+    (msg.linear_acceleration.x, msg.linear_acceleration.y,
+     msg.linear_acceleration.z) = (float(v) for v in imu.accel)
+    (msg.angular_velocity.x, msg.angular_velocity.y,
+     msg.angular_velocity.z) = (float(v) for v in imu.gyro)
     return msg
 
 
@@ -80,6 +110,19 @@ class StateEstimator(Node):
             self.get_logger().info(f'Loaded {len(positions)} positions from {path}')
             self._estimator.set_grid_positions(positions, time.time())
 
+        # IMU の取り付けの傾き。空なら WS の config/imu_calibration.json
+        self._calibration_file = os.path.abspath(os.path.expanduser(
+            self.declare_parameter('imu_calibration_file', '').value
+            or workspace_calibration_file(get_package_prefix('mocube_estimator'))))
+        self._calibrations = load_calibrations(self._calibration_file)  # MAC -> Calibration
+        self.get_logger().info(
+            f'Loaded {len(self._calibrations)} IMU calibrations from {self._calibration_file}')
+        self._macs = {}              # ID -> MAC
+        self._imus = {}              # ID -> ModuleImu
+        self._imu_received = {}      # ID -> 最後に IMU を受けた時刻 (monotonic)
+        self._imu_subscriptions = {}
+        self._imu_publishers = {}
+
         # (id, 面) -> 反映済みの受信時刻。これより新しい受信だけを反映する
         self._processed = {}
 
@@ -89,6 +132,8 @@ class StateEstimator(Node):
             ServoCommands, 'servo_commands', self._on_servo_commands, 10)
         self._service = self.create_service(
             SetGridPositions, 'set_grid_positions', self._on_set_grid_positions)
+        self._calibrate_service = self.create_service(
+            CalibrateImu, 'calibrate_imu', self._on_calibrate_imu)
         self._publisher = self.create_publisher(ModuleStates, 'module_states', 10)
         self._tf_broadcaster = TransformBroadcaster(self)
 
@@ -100,6 +145,13 @@ class StateEstimator(Node):
     # ------------------------------------------------------------
 
     def _on_modules(self, msg):
+        for module in msg.modules:
+            self._macs[module.id] = module.mac
+            if module.id not in self._imu_subscriptions:
+                self._imu_subscriptions[module.id] = self.create_subscription(
+                    Imu, f'mocube_{module.id}/imu/data_raw', partial(self._on_imu, module.id), 10)
+                self._imu_publishers[module.id] = self.create_publisher(
+                    Imu, f'mocube_{module.id}/imu/data', 10)
         self._estimator.update_modules((m.id, m.online) for m in msg.modules)
         anchor_id = self._estimator.place_anchor(time.time())
         if anchor_id is not None:
@@ -115,6 +167,56 @@ class StateEstimator(Node):
                 if self._estimator.observe(
                         module.id, receiver.face, receiver.address, receiver.t):
                     self._processed[key] = receiver.t
+
+    def _on_imu(self, module_id, msg):
+        imu = self._imus.get(module_id)
+        if imu is None:
+            imu = ModuleImu(self._calibrations.get(self._macs[module_id]))
+            self._imus[module_id] = imu
+            if imu.calibration is None:
+                self.get_logger().warning(
+                    f'ID{module_id}: IMU is not calibrated. Place it level and call calibrate_imu')
+        accel, gyro = msg.linear_acceleration, msg.angular_velocity
+        imu.update(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
+                   (accel.x, accel.y, accel.z), (gyro.x, gyro.y, gyro.z))
+        self._imu_received[module_id] = time.monotonic()
+        if imu.calibration is not None:
+            self._imu_publishers[module_id].publish(
+                to_imu_msg(imu, msg.header, f'{self._frame_prefix}{module_id}'))
+
+    def _imu_alive(self, module_id):
+        received = self._imu_received.get(module_id)
+        return received is not None and time.monotonic() - received < IMU_TIMEOUT
+
+    def _on_calibrate_imu(self, request, response):
+        ids = list(request.ids) or sorted(i for i in self._imus if self._imu_alive(i))
+        results = []
+        succeeded = 0
+        for module_id in ids:
+            try:
+                if not self._imu_alive(module_id):
+                    raise CalibrationError('IMU の値が届いていません')
+                imu = self._imus[module_id]
+                if request.mode == CalibrateImu.Request.LEVEL:
+                    text = imu.calibrate_level()
+                elif request.mode == CalibrateImu.Request.FRONT_DOWN:
+                    text = imu.calibrate_front_down()
+                elif request.mode == CalibrateImu.Request.BACK_DOWN:
+                    text = imu.calibrate_back_down()
+                else:
+                    raise CalibrationError(f'知らない mode です: {request.mode}')
+            except CalibrationError as e:
+                results.append(f'ID{module_id}: 失敗 ({e})')
+                continue
+            self._calibrations[self._macs[module_id]] = imu.calibration
+            succeeded += 1
+            results.append(f'ID{module_id}: {text}')
+        if succeeded:
+            save_calibrations(self._calibration_file, self._calibrations)
+        response.success = bool(ids) and succeeded == len(ids)
+        response.message = ' / '.join(results) or 'IMU の値が届いているモジュールがありません'
+        self.get_logger().info(f'Calibrate IMU: {response.message}')
+        return response
 
     def _on_servo_commands(self, msg):
         # mocube_bridge と同じ解釈。届かない指令は Estimator が無視する
@@ -161,7 +263,13 @@ class StateEstimator(Node):
             (transform.transform.translation.x,
              transform.transform.translation.y,
              transform.transform.translation.z) = (float(v) for v in module.position)
-            transform.transform.rotation.w = 1.0
+            imu = self._imus.get(module.id)
+            if imu is not None and imu.calibration is not None and self._imu_alive(module.id):
+                rotation = transform.transform.rotation
+                rotation.x, rotation.y, rotation.z, rotation.w = (
+                    float(v) for v in imu.orientation())
+            else:
+                transform.transform.rotation.w = 1.0
             transforms.append(transform)
         if transforms:
             self._tf_broadcaster.sendTransform(transforms)
