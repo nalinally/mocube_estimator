@@ -63,6 +63,17 @@ def test_back_down_gives_the_same_result(mount):
 
 
 @pytest.mark.parametrize('mount', MOUNTS)
+@pytest.mark.parametrize('degrees', [30, 90, 95])
+def test_left_down_gives_the_same_result(mount, degrees):
+    bench = Bench(mount)
+    bench.feed(np.eye(3))
+    bench.imu.calibrate_level()
+    bench.feed(rot([1, 0, 0], degrees))  # -y (l 面) が下がる。90 度なら真下
+    bench.imu.calibrate_left_down()
+    assert np.allclose(bench.imu.calibration.rotation, mount, atol=1e-6)
+
+
+@pytest.mark.parametrize('mount', MOUNTS)
 def test_level_again_keeps_the_front_direction(mount):
     bench = Bench(rot([0, 1, 0], 3) @ mount)
     bench.imu.calibration = Bench(mount).imu.calibration
@@ -97,7 +108,7 @@ def test_calibration_rejects_motion_missing_data_and_wrong_order():
     with pytest.raises(CalibrationError, match='LEVEL'):
         bench.imu.calibrate_front_down()
     bench.imu.calibrate_level()
-    with pytest.raises(CalibrationError, match='10〜80'):
+    with pytest.raises(CalibrationError, match='10〜100'):
         bench.imu.calibrate_front_down()
     bench.feed(rot([1, 0, 0], 20), 1.0)  # 窓の途中で姿勢が変わった
     with pytest.raises(CalibrationError, match='動いています'):

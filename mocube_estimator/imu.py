@@ -5,7 +5,8 @@ IMU は基板ごと傾いて付いているので、IMU の軸とモジュール
 その間の回転 (Calibration.rotation) を次の 2 段で決める。
   1. calibrate_level: 水平に置いたとき、重力の反対向きがモジュールの +z になるようにする
   2. calibrate_front_down: 1 だけでは鉛直まわりの向き (IMU のどちらが f 面か) が決まらない。
-     f 面が下がるように傾けたときに、傾く向きが合うようにする (calibrate_back_down は b 面を下げて同じことをする)
+     f 面が下がるように傾けたときに、傾く向きが合うようにする (calibrate_back_down は b 面、
+     calibrate_left_down は l 面を下げて同じことをする)
 1 をやり直しても、2 で決めた向きは残る (前の結果に小さな傾きの直しを足すだけなので)。
 
 傾きは、角速度の積算を、ゆっくり加速度 (重力) に寄せて求める。鉛直まわりの向きは加速度では分からないので扱わない。
@@ -27,7 +28,7 @@ MAX_ACCEL_STD = 0.2       # 静止とみなす加速度のばらつき [m/s^2]
 MAX_GYRO_STD = math.radians(1.0)
 MAX_GYRO_BIAS = math.radians(10.0)   # これより大きければ、回っている途中とみなす
 MIN_FRONT_TILT = math.radians(10.0)
-MAX_FRONT_TILT = math.radians(80.0)
+MAX_FRONT_TILT = math.radians(100.0)  # 面を真下にして置く (90 度) のも、取り付けの傾きの分も含めて許す
 TIME_CONSTANT = 0.5       # 加速度に寄せる時定数 [s]
 MAX_DT = 0.5              # これより間があいたら (時計が戻っても)、加速度から始めなおす
 ACCEL_GATE = 0.15 * GRAVITY  # 大きさが重力とこれ以上違う加速度は、動いている途中なので使わない
@@ -123,12 +124,16 @@ class ModuleImu:
         """今の傾きを「b 面 (-x) が下がった傾き」とする. 結果の説明を返す."""
         return self._calibrate_down('b', 0.0)
 
+    def calibrate_left_down(self):
+        """今の傾きを「l 面 (-y) が下がった傾き」とする. 結果の説明を返す."""
+        return self._calibrate_down('l', math.pi / 2)
+
     def _calibrate_down(self, face, up_direction):
         """
         今の傾きを face 面が下がった傾きとして、鉛直まわりの向きを決める.
 
         up_direction は、そのとき鉛直上向きが寄る向き (モジュールの x-y 面で +x から測った角度)。
-        f 面が下がると -x 側 (π)、b 面が下がると +x 側 (0) に寄る。
+        f 面が下がると -x 側 (π)、b 面が下がると +x 側 (0)、l 面が下がると +y 側 (π/2) に寄る。
         """
         if self.calibration is None:
             raise CalibrationError('先に水平に置いて LEVEL を実行してください')
@@ -137,7 +142,7 @@ class ModuleImu:
         tilt = math.acos(np.clip(up[2], -1.0, 1.0))
         if not MIN_FRONT_TILT <= tilt <= MAX_FRONT_TILT:
             raise CalibrationError(
-                f'傾きが {math.degrees(tilt):.1f} 度です。{face} 面が下がる向きに 10〜80 度傾けてください')
+                f'傾きが {math.degrees(tilt):.1f} 度です。{face} 面が下がる向きに 10〜100 度傾けてください')
         yaw = up_direction - math.atan2(up[1], up[0])
         c, s = math.cos(yaw), math.sin(yaw)
         turn = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])

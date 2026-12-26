@@ -203,6 +203,8 @@ class StateEstimator(Node):
                     text = imu.calibrate_front_down()
                 elif request.mode == CalibrateImu.Request.BACK_DOWN:
                     text = imu.calibrate_back_down()
+                elif request.mode == CalibrateImu.Request.LEFT_DOWN:
+                    text = imu.calibrate_left_down()
                 else:
                     raise CalibrationError(f'知らない mode です: {request.mode}')
             except CalibrationError as e:

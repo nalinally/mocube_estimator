@@ -24,14 +24,15 @@ mocube のモジュールの位置を推定する ROS 2 パッケージです。
    ros2 service call /calibrate_imu mocube_msgs/srv/CalibrateImu "{mode: 0}"
    ```
 
-2. f 面 (+x) が下がるように 10〜80 度傾けて `FRONT_DOWN` (mode 1)。重力だけでは IMU のどちらが f 面か分からないので、
+2. f 面 (+x) が下がるように 10〜100 度傾けて `FRONT_DOWN` (mode 1)。重力だけでは IMU のどちらが f 面か分からないので、
    **これをしないと、傾きの大きさは合っても、傾く向き (x 軸まわりか y 軸まわりか) が合いません**。取り付けの向きを変えない限り 1 回で済みます
 
    ```bash
    ros2 service call /calibrate_imu mocube_msgs/srv/CalibrateImu "{mode: 1, ids: [1]}"
    ```
 
-   f 面を下にできないときは、代わりに b 面 (-x) を下に傾けて `BACK_DOWN` (mode 2) を呼びます。結果は同じです。
+   f 面を下にできないときは、代わりに b 面 (-x) を下にして `BACK_DOWN` (mode 2)、または l 面 (-y) を下にして `LEFT_DOWN` (mode 3) を呼びます。結果は同じです。
+   傾けずに、その面を真下にして置いても (90 度) かまいません。
 
 `LEVEL` をやり直しても、2 で決めた向きは残ります。動いているとき、値が足りないときは失敗し、前の値のままです。
 結果は WS の `config/imu_calibration.json` に MAC ごとに残り、次の起動で読みます (パラメータ `imu_calibration_file` で変えられます)。
