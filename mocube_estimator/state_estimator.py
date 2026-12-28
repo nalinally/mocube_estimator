@@ -90,6 +90,8 @@ class StateEstimator(Node):
         edge_length_mm = self.declare_parameter('edge_length_mm', 113.1).value
         # 回転指令 1 deg あたりの相対移動速度 [mm/s]。未測定の仮の値
         speed_gain_mm = self.declare_parameter('speed_gain_mm', 2.5705).value
+        # 上向きに動くときの、本当の速さ / 指令どおりの速さ。move_server と揃える
+        up_speed_ratio = self.declare_parameter('up_speed_ratio', 0.855).value
         deadband = self.declare_parameter('deadband_deg', 0.0).value
         contact_tolerance = self.declare_parameter('contact_tolerance', 0.1).value
         update_period = self.declare_parameter('update_period', 0.02).value
@@ -101,7 +103,7 @@ class StateEstimator(Node):
 
         self._estimator = Estimator(
             edge_length_mm / 1000.0, speed_gain_mm / 1000.0, deadband, contact_tolerance,
-            origin_id=origin_id)
+            origin_id=origin_id, up_speed_ratio=up_speed_ratio)
         self.get_logger().info(f'Origin module: ID {origin_id}')
 
         if initial_positions_file:

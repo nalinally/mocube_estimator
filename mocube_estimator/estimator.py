@@ -70,7 +70,7 @@ class Contact:
 class Estimator:
 
     def __init__(self, edge_length, speed_gain, deadband=0.0, contact_tolerance=0.1,
-                 origin_id=DEFAULT_ORIGIN_ID):
+                 origin_id=DEFAULT_ORIGIN_ID, up_speed_ratio=1.0):
         """
         パラメータ.
 
@@ -80,10 +80,12 @@ class Estimator:
         contact_tolerance: 接触判定の許容 (一辺に対する割合)。
           面どうしの距離のずれがこれ以下で、面内の重なりがこれ以上なら接触とみなす
         origin_id: 原点に置いて固定するモジュールの ID
+        up_speed_ratio: 上向き (+z) に動くモジュールの、本当の速さ / 指令どおりの速さ。荷重で遅くなる分
         """
         self.edge_length = edge_length
         self.speed_gain = speed_gain
         self.deadband = deadband
+        self.up_speed_ratio = up_speed_ratio
         self.contact_tolerance = contact_tolerance
         self.modules = {}
         self.origin_id = origin_id
@@ -448,6 +450,8 @@ class Estimator:
         """時間 dt [s] だけ位置を進める."""
         for module_id, velocity in self.velocities().items():
             module = self.modules[module_id]
+            if velocity[2] > 0:
+                velocity = velocity * (1.0, 1.0, self.up_speed_ratio)
             module.position = module.position + velocity * dt
 
 

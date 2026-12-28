@@ -331,3 +331,12 @@ def test_parse_grid_positions():
         parse_grid_positions({'a': [0, 0, 0]})
     with pytest.raises(ValueError):
         parse_grid_positions([[0, 0, 0]])
+
+
+@pytest.mark.parametrize('angle, moved', [(-10.0, 8.0), (10.0, -10.0)])
+def test_up_speed_ratio_slows_only_upward_motion(angle, moved):
+    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
+    estimator.up_speed_ratio = 0.8
+    estimator.set_servo(0, 2, angle)  # f 面: 正回転で隣が下がる
+    estimator.step(1.0)
+    assert position(estimator, 1)[2] == pytest.approx(moved * 0.001)
