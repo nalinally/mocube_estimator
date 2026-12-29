@@ -26,6 +26,7 @@ from geometry_msgs.msg import TransformStamped
 from mocube_estimator.estimator import DEFAULT_ORIGIN_ID, Estimator, parse_grid_positions
 from mocube_estimator.imu import (
     CalibrationError, load_calibrations, ModuleImu, save_calibrations, workspace_calibration_file)
+from mocube_estimator.steady import to_steady
 from mocube_msgs.msg import (
     MeasuredAxes,
     MeasuredStates,
@@ -187,7 +188,8 @@ class StateEstimator(Node):
                 if receiver.address in (NO_RECEPTION, UNKNOWN_SENDER):
                     continue
                 key = (module.id, receiver.face)
-                if receiver.t <= self._processed.get(key, 0.0):
+                # 時計が後ろに飛ぶことがあるので、新しいかどうかは値が変わったかで見る
+                if receiver.t == self._processed.get(key):
                     continue
                 # どちらもまだ置かれていなければ反映できないので、次の /modules で再試行する
                 if self._estimator.observe(
@@ -258,7 +260,11 @@ class StateEstimator(Node):
                     self._estimator.set_servo(command.module_id, command.servo, None)
 
     def _on_vision(self, msg):
-        self._estimator.observe_vision(msg.t, {
+        # 推定は飛ばない時計で進める。時計が飛んだ瞬間のコマは、いつの画像か分からないので使わない
+        stamp = msg.t if self._simulated else to_steady(msg.t, self._now(), self._elapsed())
+        if stamp is None:
+            return
+        self._estimator.observe_vision(stamp, {
             p.id: (p.position.x, p.position.y, p.position.z) for p in msg.positions})
 
     def _on_set_grid_positions(self, request, response):
@@ -280,14 +286,15 @@ class StateEstimator(Node):
                 return  # /clock がまだ来ていない
             self._last_step = now
         # 再生を前に戻したときは時間が逆に進むので、積算しない
-        self._estimator.step(max(now - self._last_step, 0.0), self._now())
+        self._estimator.step(max(now - self._last_step, 0.0), now)
         self._last_step = now
 
         modules = list(self._estimator.modules.values())
         self._publisher.publish(to_module_states_msg(modules, self._now()))
-        self._measured_publisher.publish(MeasuredStates(
-            t=self._now(), modules=[MeasuredAxes(id=i, t=stamps) for i, stamps
-                                    in sorted(self._estimator.measured.items())]))
+        unix = self._now()
+        self._measured_publisher.publish(MeasuredStates(t=unix, modules=[
+            MeasuredAxes(id=i, t=[unix - (now - s) if s > 0.0 else 0.0 for s in stamps])
+            for i, stamps in sorted(self._estimator.measured.items())]))
         self._broadcast_tf(modules)
 
     def _broadcast_tf(self, modules):
