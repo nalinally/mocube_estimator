@@ -108,12 +108,13 @@ class Estimator:
         contact_tolerance: 接触判定の許容 (一辺に対する割合)。
           面どうしの距離のずれがこれ以下で、面内の重なりがこれ以上なら接触とみなす
         origin_id: 原点に置いて固定するモジュールの ID
-        up_speed_ratio: 上向き (+z) に動くモジュールの、本当の速さ / 指令どおりの速さ。荷重で遅くなる分
+        up_speed_ratio: 床に対して上がるモジュールの、本当の速さ / 指令どおりの速さ。荷重で遅くなる分
         """
         self.edge_length = edge_length
         self.speed_gain = speed_gain
         self.deadband = deadband
         self.up_speed_ratio = up_speed_ratio
+        self._grounded = None  # 上下に動き始めたときに床に載っていた ID の集合
         self.contact_tolerance = contact_tolerance
         self.modules = {}
         self.origin_id = origin_id
@@ -484,13 +485,32 @@ class Estimator:
                     speeds[module_id] += shift
             settled.add(moving)
 
+    def _loaded(self, velocities):
+        """
+        床に対して上がるモジュールを up_speed_ratio 倍に遅くした速度を返す.
+
+        固定のモジュールのほうが上がる手では、ほかが下がる速度になっているので、床に対する速度に直して決める。
+        床に載っているモジュールは下がれないので、その中でいちばん低い速度のものが止まっているとみなす。
+        どれが床に載っているかは動き始めに決める (下りる途中で床に近づいても変えない)。
+        """
+        if all(abs(v[2]) <= 1e-9 for v in velocities.values()):
+            self._grounded = None
+            return velocities
+        if self._grounded is None:
+            heights = {i: self.modules[i].position[2] for i in velocities}
+            floor = min(heights.values()) + self.edge_length / 4
+            self._grounded = {i for i, z in heights.items() if z < floor}
+        base = min((velocities[i][2] for i in self._grounded if i in velocities), default=0.0)
+        rising = {i: v[2] - base for i, v in velocities.items()}
+        actual = {i: v * self.up_speed_ratio if v > 0.0 else v for i, v in rising.items()}
+        fixed = actual.get(self.fixed_id, 0.0)
+        return {i: np.array([v[0], v[1], actual[i] - fixed]) for i, v in velocities.items()}
+
     def step(self, dt, now=None):
         """時間 dt [s] だけ位置を進める. now (今の時刻) は observe_vision を使うときに渡す."""
         self._clock = now
         groups = {}
-        for module_id, velocity in self.velocities().items():
-            if velocity[2] > 0:
-                velocity = velocity * (1.0, 1.0, self.up_speed_ratio)
+        for module_id, velocity in self._loaded(self.velocities()).items():
             if np.linalg.norm(velocity) > 1e-9:
                 groups.setdefault(tuple(np.round(velocity, 9)), []).append(module_id)
         tracks = {}

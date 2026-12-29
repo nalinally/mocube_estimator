@@ -335,11 +335,21 @@ def test_parse_grid_positions():
 
 @pytest.mark.parametrize('angle, moved', [(-10.0, 8.0), (10.0, -10.0)])
 def test_up_speed_ratio_slows_only_upward_motion(angle, moved):
-    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
+    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 0, -1)})
     estimator.up_speed_ratio = 0.8
     estimator.set_servo(0, 2, angle)  # f 面: 正回転で隣が下がる
     estimator.step(1.0)
     assert position(estimator, 1)[2] == pytest.approx(moved * 0.001)
+
+
+def test_up_speed_ratio_slows_the_fixed_module_when_it_is_the_one_rising():
+    # 床に 2 台。隣の座標が下がるのは、固定の ID0 が上がるということ。下り切っても遅いまま
+    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
+    estimator.up_speed_ratio = 0.8
+    estimator.set_servo(0, 2, 10.0)
+    for k in range(1, 6):
+        estimator.step(1.0)
+        assert position(estimator, 1)[2] == pytest.approx(-0.008 * k)
 
 
 def drive_up(estimator, measure, true_ratio=0.7, delay=5):
