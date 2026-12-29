@@ -101,6 +101,9 @@ class StateEstimator(Node):
         self._world_frame = self.declare_parameter('world_frame', 'world').value
         self._frame_prefix = self.declare_parameter('frame_prefix', 'mocube_').value
 
+        # rosbag の再生 (use_sim_time) では /clock の時刻で動く。一時停止や倍速でも推定が変わらない
+        self._simulated = self.get_parameter('use_sim_time').value
+
         self._estimator = Estimator(
             edge_length_mm / 1000.0, speed_gain_mm / 1000.0, deadband, contact_tolerance,
             origin_id=origin_id, up_speed_ratio=up_speed_ratio)
@@ -110,7 +113,7 @@ class StateEstimator(Node):
             path = os.path.abspath(os.path.expanduser(initial_positions_file))
             positions = load_grid_file(path)
             self.get_logger().info(f'Loaded {len(positions)} positions from {path}')
-            self._estimator.set_grid_positions(positions, time.time())
+            self._estimator.set_grid_positions(positions, self._now())
 
         # IMU の取り付けの傾き。空なら WS の config/imu_calibration.json
         self._calibration_file = os.path.abspath(os.path.expanduser(
@@ -139,8 +142,16 @@ class StateEstimator(Node):
         self._publisher = self.create_publisher(ModuleStates, 'module_states', 10)
         self._tf_broadcaster = TransformBroadcaster(self)
 
-        self._last_step = time.monotonic()
+        self._last_step = None if self._simulated else self._elapsed()
         self._timer = self.create_timer(update_period, self._on_timer)
+
+    def _now(self):
+        """UNIX 時刻 [s]. 再生では /clock の時刻."""
+        return self.get_clock().now().nanoseconds * 1e-9 if self._simulated else time.time()
+
+    def _elapsed(self):
+        """経過時間を測るための時刻 [s]. 再生では /clock の時刻."""
+        return self._now() if self._simulated else time.monotonic()
 
     # ------------------------------------------------------------
     # subscription / service
@@ -155,7 +166,7 @@ class StateEstimator(Node):
                 self._imu_publishers[module.id] = self.create_publisher(
                     Imu, f'mocube_{module.id}/imu/data', 10)
         self._estimator.update_modules((m.id, m.online) for m in msg.modules)
-        anchor_id = self._estimator.place_anchor(time.time())
+        anchor_id = self._estimator.place_anchor(self._now())
         if anchor_id is not None:
             self.get_logger().info(f'Placed ID {anchor_id} at the origin (first online module)')
         for module in msg.modules:
@@ -181,14 +192,14 @@ class StateEstimator(Node):
         accel, gyro = msg.linear_acceleration, msg.angular_velocity
         imu.update(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
                    (accel.x, accel.y, accel.z), (gyro.x, gyro.y, gyro.z))
-        self._imu_received[module_id] = time.monotonic()
+        self._imu_received[module_id] = self._elapsed()
         if imu.calibration is not None:
             self._imu_publishers[module_id].publish(
                 to_imu_msg(imu, msg.header, f'{self._frame_prefix}{module_id}'))
 
     def _imu_alive(self, module_id):
         received = self._imu_received.get(module_id)
-        return received is not None and time.monotonic() - received < IMU_TIMEOUT
+        return received is not None and self._elapsed() - received < IMU_TIMEOUT
 
     def _on_calibrate_imu(self, request, response):
         ids = list(request.ids) or sorted(i for i in self._imus if self._imu_alive(i))
@@ -235,7 +246,7 @@ class StateEstimator(Node):
 
     def _on_set_grid_positions(self, request, response):
         positions = {p.id: (p.x, p.y, p.z) for p in request.positions}
-        self._estimator.set_grid_positions(positions, time.time())
+        self._estimator.set_grid_positions(positions, self._now())
         response.success = True
         response.message = f'set {len(positions)} positions'
         self.get_logger().info(f'Set grid positions: {positions}')
@@ -246,12 +257,17 @@ class StateEstimator(Node):
     # ------------------------------------------------------------
 
     def _on_timer(self):
-        now = time.monotonic()
-        self._estimator.step(now - self._last_step)
+        now = self._elapsed()
+        if self._last_step is None:
+            if now == 0.0:
+                return  # /clock がまだ来ていない
+            self._last_step = now
+        # 再生を前に戻したときは時間が逆に進むので、積算しない
+        self._estimator.step(max(now - self._last_step, 0.0))
         self._last_step = now
 
         modules = list(self._estimator.modules.values())
-        self._publisher.publish(to_module_states_msg(modules, time.time()))
+        self._publisher.publish(to_module_states_msg(modules, self._now()))
         self._broadcast_tf(modules)
 
     def _broadcast_tf(self, modules):
