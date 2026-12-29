@@ -24,6 +24,7 @@ ROS に依存しないので単体テストできる。
   ただし、まだ触れておらず近づいている組 (正面から突き当たる途中) は保たず、触れるまで近づける。
 """
 
+import bisect
 from dataclasses import dataclass, field
 
 from mocube_estimator.geometry import (
@@ -42,6 +43,13 @@ SERVO_MAX_DEG = 135.0  # mocube_bridge と同じ。これを超える指令は�
 APPROACH_GAP = 1e-6
 # 原点に置いて固定するモジュールの既定の ID. 実行時は state_estimator などのパラメータ origin_id で変えられる
 DEFAULT_ORIGIN_ID = 3
+# 画像の測定で直すときの値。長さは [m]、時間は [s]
+VISION_SIGMA = 0.002         # 1 コマの測定のばらつき (続くコマの誤差は似るので、実際より大きめ)
+VISION_GATE = 0.5            # 推定からこれ (一辺に対する割合) より離れた測定は使わない
+SCALE_SIGMA = 0.1            # 動き始めの、速さの比のばらつき
+SCALE_DRIFT = 0.1            # 速さの比が 1 秒で変わりうる大きさ
+SCALE_RANGE = (0.0, 1.5)
+HISTORY_S = 2.0              # 遅れて届く画像と比べるために、位置を覚えておく時間
 
 
 @dataclass
@@ -65,6 +73,16 @@ class Contact:
     lower: int
     upper: int
     axis: int
+
+
+@dataclass
+class Track:
+    """一緒に動いている塊の、指令どおりに対する本当の速さの比と、位置と比の共分散."""
+
+    direction: np.ndarray
+    scale: float = 1.0
+    covariance: np.ndarray = field(
+        default_factory=lambda: np.diag([1e-3 ** 2, SCALE_SIGMA ** 2]))
 
 
 class Estimator:
@@ -91,6 +109,8 @@ class Estimator:
         self.origin_id = origin_id
         # origin_id が置かれていないあいだ固定とみなすモジュール (place_anchor で決める)
         self.anchor_id = origin_id
+        self.tracks = {}     # 動いている塊 (ID の frozenset) -> Track
+        self._history = []   # (時刻, {ID: 位置})。画像の測定を使うときだけ (step に now を渡す)
 
     @property
     def fixed_id(self):
@@ -446,13 +466,88 @@ class Estimator:
                     speeds[module_id] += shift
             settled.add(moving)
 
-    def step(self, dt):
-        """時間 dt [s] だけ位置を進める."""
+    def step(self, dt, now=None):
+        """時間 dt [s] だけ位置を進める. now (今の時刻) は observe_vision を使うときに渡す."""
+        groups = {}
         for module_id, velocity in self.velocities().items():
-            module = self.modules[module_id]
             if velocity[2] > 0:
                 velocity = velocity * (1.0, 1.0, self.up_speed_ratio)
-            module.position = module.position + velocity * dt
+            if np.linalg.norm(velocity) > 1e-9:
+                groups.setdefault(tuple(np.round(velocity, 9)), []).append(module_id)
+        tracks = {}
+        for velocity, ids in groups.items():
+            velocity = np.array(velocity)
+            speed = np.linalg.norm(velocity)
+            direction = velocity / speed
+            track = self.tracks.get(frozenset(ids))
+            if track is None or np.dot(track.direction, direction) < 0.99:
+                track = Track(direction)
+            tracks[frozenset(ids)] = track
+            change = np.array([[1.0, speed * dt], [0.0, 1.0]])
+            track.covariance = change @ track.covariance @ change.T
+            track.covariance[1, 1] += SCALE_DRIFT ** 2 * dt
+            for module_id in ids:
+                module = self.modules[module_id]
+                module.position = module.position + velocity * track.scale * dt
+        self.tracks = tracks
+        if now is not None:
+            self._history.append(
+                (now, {m.id: m.position for m in self.modules.values() if m.localized}))
+            while self._history[0][0] < now - HISTORY_S:
+                self._history.pop(0)
+
+    # ------------------------------------------------------------
+    # 画像の測定
+    # ------------------------------------------------------------
+
+    def _positions_at(self, stamp):
+        """覚えている中で stamp にいちばん近い時刻の {ID: 位置}. 範囲の外なら None."""
+        if not self._history or not (
+                self._history[0][0] - 0.05 <= stamp <= self._history[-1][0] + 0.05):
+            return None
+        times = [t for t, _ in self._history]
+        i = bisect.bisect_left(times, stamp)
+        near = min((k for k in (i - 1, i) if 0 <= k < len(times)),
+                   key=lambda k: abs(times[k] - stamp))
+        return self._history[near][1]
+
+    def observe_vision(self, stamp, positions):
+        """
+        画像で測った位置で、動いている塊の位置と速さの比を直す. 直した塊の数を返す.
+
+        stamp: 撮った時刻。遅れて届いても、その時刻の推定と比べる
+        positions: {ID: 位置 [m]}。原点はどこでもよい (固定のモジュールとの差だけを使う)。
+          測れない向きの値は nan。固定のモジュールが写っていなければ何もしない
+        直すのは動かしている向きだけ。止まっているモジュールは、押されて一時的に動いても直さない。
+        """
+        past = self._positions_at(stamp)
+        fixed_id = self.fixed_id
+        if past is None or fixed_id not in positions or fixed_id not in past:
+            return 0
+        corrected = 0
+        for ids, track in self.tracks.items():
+            seen = [i for i in ids if i in positions and i in past]
+            axes = np.abs(track.direction) > 1e-6
+            errors = [np.dot((np.subtract(positions[i], positions[fixed_id])
+                              - (past[i] - past[fixed_id]))[axes], track.direction[axes])
+                      for i in seen]
+            errors = [e for e in errors if abs(e) < VISION_GATE * self.edge_length]  # nan も除く
+            if not errors:
+                continue
+            error = float(np.mean(errors))
+            covariance = track.covariance
+            gain = covariance[:, 0] / (covariance[0, 0] + VISION_SIGMA ** 2)
+            track.covariance = covariance - np.outer(gain, covariance[0])
+            track.scale = float(np.clip(track.scale + gain[1] * error, *SCALE_RANGE))
+            shift = track.direction * gain[0] * error
+            for module_id in ids:
+                self.modules[module_id].position = self.modules[module_id].position + shift
+            # 次に届く画像も過去の位置と比べるので、覚えている位置も同じだけ直す
+            self._history = [
+                (t, {i: p + shift if i in ids else p for i, p in known.items()})
+                for t, known in self._history]
+            corrected += 1
+        return corrected
 
 
 def parse_grid_positions(data):

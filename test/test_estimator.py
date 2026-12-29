@@ -340,3 +340,41 @@ def test_up_speed_ratio_slows_only_upward_motion(angle, moved):
     estimator.set_servo(0, 2, angle)  # f 面: 正回転で隣が下がる
     estimator.step(1.0)
     assert position(estimator, 1)[2] == pytest.approx(moved * 0.001)
+
+
+def drive_up(estimator, measure, true_ratio=0.7, delay=5):
+    """ID1 を指令 10 mm/s 相当で 4 秒持ち上げ、本当は true_ratio 倍でしか上がらない様子を画像で知らせる."""
+    estimator.set_servo(0, 2, -10.0)
+    for i in range(1, 201):
+        estimator.step(0.02, i * 0.02)
+        if measure and i > delay:
+            t = (i - delay) * 0.02
+            estimator.observe_vision(t, measure(0.01 * true_ratio * t))
+    return position(estimator, 1)[2]
+
+
+def test_vision_corrects_position_and_speed_even_if_it_arrives_late():
+    # 画像の原点はどこでもよく、奥行き (y) は測れない
+    def measure(height):
+        return {0: (5.0, np.nan, 7.0), 1: (5.0 + L, np.nan, 7.0 + height)}
+    grid = {0: (0, 0, 0), 1: (1, 0, 0)}
+    assert drive_up(make_estimator(grid), None) == pytest.approx(0.04)
+    estimator = make_estimator(grid)
+    assert drive_up(estimator, measure) == pytest.approx(0.028, abs=0.0005)
+    (track,) = estimator.tracks.values()
+    assert track.scale == pytest.approx(0.7, abs=0.03)
+    np.testing.assert_allclose(position(estimator, 1)[:2], [L, 0.0])
+
+
+def test_vision_is_ignored_without_the_fixed_module_or_when_far_off():
+    grid = {0: (0, 0, 0), 1: (1, 0, 0)}
+    assert drive_up(make_estimator(grid), lambda h: {1: (L, 0.0, h)}) == pytest.approx(0.04)
+    far = drive_up(make_estimator(grid), lambda h: {0: (0, 0, 0), 1: (L, 0.0, h + L)})
+    assert far == pytest.approx(0.04)
+
+
+def test_vision_does_not_move_a_module_that_is_not_driven():
+    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
+    estimator.step(0.02, 0.02)
+    assert estimator.observe_vision(0.02, {0: (0, 0, 0), 1: (L, 0, 0.3 * L)}) == 0
+    np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])

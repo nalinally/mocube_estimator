@@ -26,7 +26,14 @@ from geometry_msgs.msg import TransformStamped
 from mocube_estimator.estimator import DEFAULT_ORIGIN_ID, Estimator, parse_grid_positions
 from mocube_estimator.imu import (
     CalibrationError, load_calibrations, ModuleImu, save_calibrations, workspace_calibration_file)
-from mocube_msgs.msg import Modules, ModuleState, ModuleStates, ServoCommand, ServoCommands
+from mocube_msgs.msg import (
+    Modules,
+    ModuleState,
+    ModuleStates,
+    ServoCommand,
+    ServoCommands,
+    VisionPositions,
+)
 from mocube_msgs.srv import CalibrateImu, SetGridPositions
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -135,6 +142,9 @@ class StateEstimator(Node):
             Modules, 'modules', self._on_modules, 10)
         self._servo_subscription = self.create_subscription(
             ServoCommands, 'servo_commands', self._on_servo_commands, 10)
+        # カメラの画像で測った位置 (mocube_vision)。来なければ、指令と赤外線だけで推定する
+        self._vision_subscription = self.create_subscription(
+            VisionPositions, 'vision/positions', self._on_vision, 10)
         self._service = self.create_service(
             SetGridPositions, 'set_grid_positions', self._on_set_grid_positions)
         self._calibrate_service = self.create_service(
@@ -244,6 +254,10 @@ class StateEstimator(Node):
                 else:
                     self._estimator.set_servo(command.module_id, command.servo, None)
 
+    def _on_vision(self, msg):
+        self._estimator.observe_vision(msg.t, {
+            p.id: (p.position.x, p.position.y, p.position.z) for p in msg.positions})
+
     def _on_set_grid_positions(self, request, response):
         positions = {p.id: (p.x, p.y, p.z) for p in request.positions}
         self._estimator.set_grid_positions(positions, self._now())
@@ -263,7 +277,7 @@ class StateEstimator(Node):
                 return  # /clock がまだ来ていない
             self._last_step = now
         # 再生を前に戻したときは時間が逆に進むので、積算しない
-        self._estimator.step(max(now - self._last_step, 0.0))
+        self._estimator.step(max(now - self._last_step, 0.0), self._now())
         self._last_step = now
 
         modules = list(self._estimator.modules.values())

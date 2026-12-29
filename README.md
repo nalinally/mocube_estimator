@@ -119,6 +119,7 @@ ros2 service call /set_grid_positions mocube_msgs/srv/SetGridPositions \
 | `/modules` | `mocube_msgs/Modules` | 購読 (赤外線の受信状態・オンライン状態) |
 | `/servo_commands` | `mocube_msgs/ServoCommands` | 購読 (回転指令) |
 | `/module_states` | `mocube_msgs/ModuleStates` | 出力 (`update_period` ごと) |
+| `/vision/positions` | `mocube_msgs/VisionPositions` | 入力 (なくてもよい)。カメラで測った位置。動かしている塊の位置と速さの比を、動かしている向きにだけ直す |
 | `/set_grid_positions` | `mocube_msgs/srv/SetGridPositions` | サービス |
 | TF `world` → `mocube_<id>` | | 置かれているモジュールのみ。回転は常に単位 |
 
