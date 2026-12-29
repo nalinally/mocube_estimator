@@ -77,6 +77,7 @@ origin_id があとから赤外線でつながったら、原点を origin_id �
   距離は、法線の向きが違う別の接触 (下のモジュールと横のモジュールなど) の受信が面に沿ったずれとして揃える。
   その組の接触を除いて塊に分け、固定のモジュールを含まない側の塊ごと動かす
   (ループの中の組で分けられないときは、速く動いている方の 1 台だけ動かす)
+- **カメラで確かめている向き** (1 秒以内): 赤外線を受けてもずれを消さず、カメラの位置を使う。赤外線は手前でも受かるため。
 - **格子座標** (`grid_*`): 赤外線でリセットしたとき (または手動設定したとき) に確定した値。
   動かした塊の全員が、相手の格子座標と推定位置から丸めて更新され、`grid_t` にその時刻が入る
   (離れたまま受かったときは、1 マス隣とは決めつけない)
@@ -119,7 +120,8 @@ ros2 service call /set_grid_positions mocube_msgs/srv/SetGridPositions \
 | `/modules` | `mocube_msgs/Modules` | 購読 (赤外線の受信状態・オンライン状態) |
 | `/servo_commands` | `mocube_msgs/ServoCommands` | 購読 (回転指令) |
 | `/module_states` | `mocube_msgs/ModuleStates` | 出力 (`update_period` ごと) |
-| `/vision/positions` | `mocube_msgs/VisionPositions` | 入力 (なくてもよい)。カメラで測った位置。動かしている塊の位置と速さの比を、動かしている向きにだけ直す |
+| `/vision/positions` | `mocube_msgs/VisionPositions` | 入力 (なくてもよい)。カメラで測った位置。動かしている塊の位置と速さの比を、動かしている向きにだけ直す。止まったあとも、次に動かすまで直し続ける |
+| `/vision/used` | `mocube_msgs/MeasuredStates` | 出力。推定位置をカメラで最後に確かめた時刻 (x, y, z ごと) |
 | `/set_grid_positions` | `mocube_msgs/srv/SetGridPositions` | サービス |
 | TF `world` → `mocube_<id>` | | 置かれているモジュールのみ。回転は常に単位 |
 

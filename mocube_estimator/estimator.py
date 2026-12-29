@@ -22,6 +22,11 @@ ROS に依存しないので単体テストできる。
   その式で互いの動きが決まらない塊どうしは、面に垂直な接触を最も多く保つ速さにする
   (磁石をなるべく剥がさない。同数なら ID の小さい組を保つ)。
   ただし、まだ触れておらず近づいている組 (正面から突き当たる途中) は保たず、触れるまで近づける。
+
+画像の測定 (observe_vision) があるとき:
+  動いている塊と、止まったあとの塊の位置を、動かした向きだけ画像に合わせる。
+  画像で確かめている向き (measured) は、赤外線を受けても格子点に寄せない。赤外線は手前でも受かり、
+  寄せると、まだ着いていないのに着いたことになるため。
 """
 
 import bisect
@@ -49,6 +54,11 @@ VISION_GATE = 0.5            # 推定からこれ (一辺に対する割合) よ
 SCALE_SIGMA = 0.1            # 動き始めの、速さの比のばらつき
 SCALE_DRIFT = 0.1            # 速さの比が 1 秒で変わりうる大きさ
 SCALE_RANGE = (0.0, 1.5)
+VISION_HOLD_S = 1.0          # 画像で確かめてからこの時間は、確かめた位置として扱う
+VISION_AGREES = 0.005        # 動かしていないモジュールは、測定との差がこれ以下なら確かめたとみなす
+# 画像で測った位置どうしは、止まっているときのすき間がこれ (一辺に対する割合) 以下なら触れているとみなす
+VISION_GAP = 0.04
+REST_DRIFT = 0.005           # 止まったあとの位置が、惰性などで 1 秒で変わりうる大きさ
 HISTORY_S = 2.0              # 遅れて届く画像と比べるために、位置を覚えておく時間
 
 
@@ -110,6 +120,10 @@ class Estimator:
         # origin_id が置かれていないあいだ固定とみなすモジュール (place_anchor で決める)
         self.anchor_id = origin_id
         self.tracks = {}     # 動いている塊 (ID の frozenset) -> Track
+        self.resting = {}    # 最後に動いて止まった塊 (ID の frozenset) -> Track
+        self.measured = {}   # ID -> 画像で最後に確かめた時刻 [x, y, z] (確かめていなければ 0)
+        self._touching = set()  # 最後に止まっていたとき、測った位置で触れていた組
+        self._clock = None   # step に最後に渡された now
         self._history = []   # (時刻, {ID: 位置})。画像の測定を使うときだけ (step に now を渡す)
 
     @property
@@ -234,6 +248,10 @@ class Estimator:
             # 動かす 1 台にだけつながってぶら下がっている塊も一緒に動かす (置いていくとずれが残る)
             moved = moved | self._hanging(partner.id, anchor.id)
 
+        # 画像で確かめている向きは、赤外線より画像を信じて動かさない
+        for axis in range(3):
+            if any(self.is_measured(module_id, axis) for module_id in moved):
+                delta[axis] = 0.0
         for module_id in moved:
             self.modules[module_id].position = self.modules[module_id].position + delta
         # 面と面の距離は寄せていないので、離れたまま受かったときは 1 マス隣と決めつけず位置から丸める
@@ -403,7 +421,7 @@ class Estimator:
         lower = self.modules[contact.lower]
         upper = self.modules[contact.upper]
         gap = (upper.position[contact.axis] - lower.position[contact.axis]) - self.edge_length
-        return gap > APPROACH_GAP * self.edge_length
+        return gap > APPROACH_GAP * self.edge_length and contact not in self._touching
 
     @staticmethod
     def _closing(contact, speeds):
@@ -468,6 +486,7 @@ class Estimator:
 
     def step(self, dt, now=None):
         """時間 dt [s] だけ位置を進める. now (今の時刻) は observe_vision を使うときに渡す."""
+        self._clock = now
         groups = {}
         for module_id, velocity in self.velocities().items():
             if velocity[2] > 0:
@@ -489,6 +508,17 @@ class Estimator:
             for module_id in ids:
                 module = self.modules[module_id]
                 module.position = module.position + velocity * track.scale * dt
+        if tracks:
+            self.resting = {}
+        else:
+            self._touching = self._measured_touching()
+            for ids, track in self.tracks.items():
+                # 惰性で進む分などを直し続ける。速さの比は、もう位置から直さない
+                variance = max(track.covariance[0, 0], 1e-3 ** 2)
+                self.resting[ids] = Track(
+                    track.direction, track.scale, np.diag([variance, 0.0]))
+            for track in self.resting.values():
+                track.covariance[0, 0] += REST_DRIFT ** 2 * dt
         self.tracks = tracks
         if now is not None:
             self._history.append(
@@ -499,6 +529,33 @@ class Estimator:
     # ------------------------------------------------------------
     # 画像の測定
     # ------------------------------------------------------------
+
+    def _measured_touching(self):
+        """
+        止まっている今、触れているとみなす組.
+
+        画像で測った位置には 1 mm ほどの誤差があり、触れていてもすき間があるように見える。
+        動いて近づいてくる組は、触れるまで触れたとみなさないよう、止まっているときにだけ調べる。
+        """
+        found = set()
+        for c in self.find_contacts():
+            gap = (self.modules[c.upper].position[c.axis] - self.modules[c.lower].position[c.axis]
+                   - self.edge_length)
+            if gap <= VISION_GAP * self.edge_length and (
+                    self.is_measured(c.lower, c.axis) or self.is_measured(c.upper, c.axis)):
+                found.add(c)
+        return found
+
+    def is_measured(self, module_id, axis):
+        """その向きの位置を、最近 (VISION_HOLD_S 以内に) 画像で確かめたか."""
+        stamps = self.measured.get(module_id)
+        return (self._clock is not None and stamps is not None
+                and self._clock - stamps[axis] <= VISION_HOLD_S)
+
+    def _note_measured(self, module_id, axes, stamp):
+        stamps = self.measured.setdefault(module_id, [0.0, 0.0, 0.0])
+        for axis in np.flatnonzero(axes):
+            stamps[axis] = max(stamps[axis], float(stamp))
 
     def _positions_at(self, stamp):
         """覚えている中で stamp にいちばん近い時刻の {ID: 位置}. 範囲の外なら None."""
@@ -513,19 +570,23 @@ class Estimator:
 
     def observe_vision(self, stamp, positions):
         """
-        画像で測った位置で、動いている塊の位置と速さの比を直す. 直した塊の数を返す.
+        画像で測った位置で、動いている塊と止まったあとの塊を直す. 直した塊の数を返す.
 
         stamp: 撮った時刻。遅れて届いても、その時刻の推定と比べる
         positions: {ID: 位置 [m]}。原点はどこでもよい (固定のモジュールとの差だけを使う)。
           測れない向きの値は nan。固定のモジュールが写っていなければ何もしない
-        直すのは動かしている向きだけ。止まっているモジュールは、押されて一時的に動いても直さない。
+        直すのは動かした向きだけ。動かしていないモジュールは、押されて一時的に動いても直さず、
+        測定と合っているか (measured) だけを見る。
         """
         past = self._positions_at(stamp)
         fixed_id = self.fixed_id
         if past is None or fixed_id not in positions or fixed_id not in past:
             return 0
+        for i in set(positions) & set(past):
+            error = (np.subtract(positions[i], positions[fixed_id]) - (past[i] - past[fixed_id]))
+            self._note_measured(i, np.abs(error) <= VISION_AGREES, stamp)  # nan は False になる
         corrected = 0
-        for ids, track in self.tracks.items():
+        for ids, track in {**self.resting, **self.tracks}.items():
             seen = [i for i in ids if i in positions and i in past]
             axes = np.abs(track.direction) > 1e-6
             errors = [np.dot((np.subtract(positions[i], positions[fixed_id])
@@ -541,6 +602,7 @@ class Estimator:
             track.scale = float(np.clip(track.scale + gain[1] * error, *SCALE_RANGE))
             shift = track.direction * gain[0] * error
             for module_id in ids:
+                self._note_measured(module_id, axes, stamp)
                 self.modules[module_id].position = self.modules[module_id].position + shift
             # 次に届く画像も過去の位置と比べるので、覚えている位置も同じだけ直す
             self._history = [

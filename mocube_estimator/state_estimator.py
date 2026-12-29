@@ -27,6 +27,8 @@ from mocube_estimator.estimator import DEFAULT_ORIGIN_ID, Estimator, parse_grid_
 from mocube_estimator.imu import (
     CalibrationError, load_calibrations, ModuleImu, save_calibrations, workspace_calibration_file)
 from mocube_msgs.msg import (
+    MeasuredAxes,
+    MeasuredStates,
     Modules,
     ModuleState,
     ModuleStates,
@@ -150,6 +152,7 @@ class StateEstimator(Node):
         self._calibrate_service = self.create_service(
             CalibrateImu, 'calibrate_imu', self._on_calibrate_imu)
         self._publisher = self.create_publisher(ModuleStates, 'module_states', 10)
+        self._measured_publisher = self.create_publisher(MeasuredStates, 'vision/used', 10)
         self._tf_broadcaster = TransformBroadcaster(self)
 
         self._last_step = None if self._simulated else self._elapsed()
@@ -282,6 +285,9 @@ class StateEstimator(Node):
 
         modules = list(self._estimator.modules.values())
         self._publisher.publish(to_module_states_msg(modules, self._now()))
+        self._measured_publisher.publish(MeasuredStates(
+            t=self._now(), modules=[MeasuredAxes(id=i, t=stamps) for i, stamps
+                                    in sorted(self._estimator.measured.items())]))
         self._broadcast_tf(modules)
 
     def _broadcast_tf(self, modules):

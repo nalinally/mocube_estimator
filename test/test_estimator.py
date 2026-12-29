@@ -378,3 +378,63 @@ def test_vision_does_not_move_a_module_that_is_not_driven():
     estimator.step(0.02, 0.02)
     assert estimator.observe_vision(0.02, {0: (0, 0, 0), 1: (L, 0, 0.3 * L)}) == 0
     np.testing.assert_allclose(position(estimator, 1), [L, 0, 0])
+
+
+def run_lift(estimator, seconds, t, height, measured=None, latency=0.1):
+    """本当の高さ height(t) を latency 遅れで見せながら進め、終わりの時刻を返す."""
+    for _ in range(round(seconds / 0.02)):
+        t += 0.02
+        estimator.step(0.02, t)
+        stamp = t - latency
+        estimator.observe_vision(stamp, {0: (0, np.nan, 0), 1: (L, np.nan, height(stamp))})
+    return t
+
+
+def lifted(height):
+    """ID1 を ID0 の横で 2 秒上げている途中の推定を返す."""
+    estimator = make_estimator({0: (0, 0, 0), 1: (1, 0, 0)})
+    estimator.set_servo(0, 2, -20.0)  # 指令どおりなら 0.02 m/s
+    return estimator, run_lift(estimator, 2.0, 0.0, height)
+
+
+def test_ir_does_not_snap_an_axis_confirmed_by_vision():
+    estimator, _ = lifted(lambda t: 0.01 * max(t, 0))
+    before = position(estimator, 1)
+    assert estimator.is_measured(1, 2) and not estimator.is_measured(1, 1)
+    estimator.modules[1].position = before + [0, 0.002, 0]
+    estimator.free_module(0)
+    assert estimator.observe(0, 'f', 1, 2.0)
+    np.testing.assert_allclose(position(estimator, 1), before)  # y だけ揃え、高さはそのまま
+
+
+def test_ir_snaps_again_when_vision_is_lost():
+    estimator, t = lifted(lambda t: 0.01 * max(t, 0))
+    estimator.free_module(0)
+    estimator.step(0.02, t + 1.5)
+    assert not estimator.is_measured(1, 2)
+    estimator.observe(0, 'f', 1, t + 1.5)
+    np.testing.assert_allclose(position(estimator, 1), [L, 0, 0], atol=1e-12)
+
+
+def test_small_measured_gap_is_touching_only_if_it_was_there_at_rest():
+    # ID1 と ID2 の間に、測定の誤差で 2 mm のすき間が見えている。ID0 の上を ID1 が +x へ押していく
+    grid = {0: (0, 0, 0), 1: (0, 0, 1), 2: (1, 0, 1)}
+    for at_rest in (True, False):
+        estimator = make_estimator(grid)
+        estimator.modules[2].position = np.array([L + 0.002, 0, L])
+        if at_rest:
+            estimator.step(0.02, 1.0)
+            estimator.observe_vision(1.0, {i: m.position for i, m in estimator.modules.items()})
+            estimator.step(0.02, 1.02)
+        contact = next(c for c in estimator.find_contacts() if (c.lower, c.upper) == (1, 2))
+        assert estimator._apart(contact) == (not at_rest)
+
+
+def test_vision_keeps_correcting_after_the_servo_stops():
+    # 指令が止まってからも 0.15 秒、惰性で進む
+    def height(t):
+        return 0.02 * min(max(t, 0.0), 2.15)
+    estimator, t = lifted(height)
+    estimator.set_servo(0, 2, 0.0)
+    run_lift(estimator, 1.0, t, height)
+    assert position(estimator, 1)[2] == pytest.approx(0.043, abs=0.0005)
